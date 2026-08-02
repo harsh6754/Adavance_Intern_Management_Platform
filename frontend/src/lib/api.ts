@@ -1,0 +1,98 @@
+const rawApiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
+export const API_BASE = rawApiBase.replace(/\/$/, '');
+
+export interface ApiOptions {
+  method?: string;
+  body?: unknown;
+  token?: string | null;
+}
+
+export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${normalizedPath}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error(`Request failed with status ${res.status}`);
+  }
+
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || 'Request failed');
+  }
+  return data as T;
+}
+
+export interface Company {
+  id: string;
+  name: string;
+  domain: string;
+  company_code?: string;
+  companyCode?: string;
+  logo_url?: string;
+  status: string;
+  portalUrl?: string;
+  branding?: {
+    primaryColor?: string;
+    secondaryColor?: string;
+    accentColor?: string;
+  };
+}
+
+export interface AuthUser {
+  id: string;
+  email?: string;
+  firstName: string;
+  lastName: string;
+  role: string;
+  employeeId?: string;
+  internId?: string;
+  mustChangePassword?: boolean;
+  permissions?: string[];
+}
+
+export interface LoginResponse {
+  token: string;
+  user: AuthUser;
+  company: Company;
+}
+
+export interface DashboardAnalytics {
+  interns: { total: number; active: number };
+  tasks: { pending: number; completed: number; overdue: number };
+  attendance: { presentToday: number };
+  departmentBreakdown: { name: string; intern_count: number }[];
+}
+
+export interface OnlineSession {
+  id: string;
+  title: string;
+  description: string;
+  startTime: string;
+  durationMinutes: number;
+  meetingUrl: string;
+  hostName: string;
+  status: 'UPCOMING' | 'LIVE' | 'COMPLETED';
+}
+
+export interface OnlineSessionDetails extends OnlineSession {
+  hostUserId: string;
+  participants: Array<{
+    id: string;
+    internId?: string;
+    firstName: string;
+    lastName: string;
+  }>;
+}

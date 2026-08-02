@@ -1,0 +1,249 @@
+import { Router, Request, Response } from 'express';
+import Joi from 'joi';
+import jwt from 'jsonwebtoken';
+import { ensureTenantUserPermissions, query, queryOne, tenantTable } from '../db';
+import { comparePassword } from '../utils/password';
+import { Company, JwtPayload } from '../types';
+
+const router = Router();
+
+const loginSchema = Joi.object({
+  loginId: Joi.string().required(),
+  password: Joi.string().required(),
+});
+
+const adminLoginSchema = Joi.object({
+  loginId: Joi.string().required(),
+  password: Joi.string().required(),
+});
+
+router.get('/companies', async (_req: Request, res: Response) => {
+  try {
+    const companies = await query<Pick<Company, 'id' | 'name' | 'domain' | 'company_code' | 'logo_url' | 'status'>>(
+      `SELECT id, name, domain, company_code, logo_url, status FROM companies WHERE status = 'ACTIVE' ORDER BY name`
+    );
+    res.json(companies);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to fetch companies' });
+  }
+});
+
+router.post('/admin-login', async (req: Request, res: Response) => {
+  try {
+    const { error, value } = adminLoginSchema.validate(req.body);
+    if (error) {
+      res.status(400).json({ error: error.details[0].message });
+      return;
+    }
+
+    const { loginId, password } = value;
+    const company = await queryOne<Company>(
+      'SELECT * FROM companies WHERE domain = $1 OR company_code = $2',
+      ['platform', 'PLATFORM']
+    );
+
+    if (!company) {
+      res.status(404).json({ error: 'Platform admin account not found' });
+      return;
+    }
+
+    const schema = company.schema_name;
+    await ensureTenantUserPermissions(schema);
+
+    const user = await queryOne<Record<string, unknown>>(
+      `SELECT * FROM ${tenantTable(schema, 'users')} WHERE (email = $1 OR employee_id = $1) AND (role = 'PLATFORM_ADMIN' OR role = 'SUPER_ADMIN') AND is_active = true`,
+      [loginId]
+    );
+
+    if (!user) {
+      res.status(401).json({ error: 'Invalid credentials' });
+      return;
+    }
+
+    const valid = await comparePassword(password, user.password_hash as string);
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid credentials' });
+      return;
+    }
+
+    const payload: JwtPayload = {
+      userId: user.id as string,
+      companyId: company.id,
+      schemaName: schema,
+      companyCode: company.company_code,
+      domain: company.domain,
+      role: 'PLATFORM_ADMIN',
+      email: user.email as string | undefined,
+      permissions: (user.permissions as string[] | null) ?? [],
+    };
+
+    const token = jwt.sign(payload, process.env.JWT_SECRET || 'dev-secret', {
+      expiresIn: '24h',
+    });
+
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: user.first_name,
+        lastName: user.last_name,
+        role: 'PLATFORM_ADMIN',
+        employeeId: user.employee_id,
+        mustChangePassword: user.must_change_password,
+        permissions: (user.permissions as string[] | null) ?? [],
+      },
+      company: {
+        id: company.id,
+        name: company.name,
+        domain: company.domain,
+        logoUrl: company.logo_url,
+        branding: company.branding,
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Admin login failed' });
+  }
+});
+
+router.post('/login', async (req: Request, res: Response) => {
+  try {
+    const { error, value } = loginSchema.validate(req.body);
+    if (error) {
+      res.status(400).json({ error: error.details[0].message });
+      return;
+    }
+
+    const { loginId, password } = value;
+    const companies = await query<Company>(
+      'SELECT * FROM companies ORDER BY name'
+    );
+
+    const matches: Array<{ company: Company; user: Record<string, unknown> }> = [];
+
+    for (const company of companies) {
+      const schema = company.schema_name;
+      await ensureTenantUserPermissions(schema);
+
+      const user = await queryOne<Record<string, unknown>>(
+        `SELECT * FROM ${tenantTable(schema, 'users')}
+         WHERE (email = $1 OR employee_id = $1 OR intern_id = $1) AND is_active = true`,
+        [loginId]
+      );
+
+      if (user) {
+        matches.push({ company, user });
+      }
+    }
+
+    if (!matches.length) {
+      res.status(401).json({ error: 'Invalid credentials' });
+      return;
+    }
+
+    const activeMatch = matches.find(({ company }) => company.status === 'ACTIVE');
+    const selectedMatch = activeMatch || matches[0];
+    const { company, user } = selectedMatch;
+
+    if (company.status === 'PENDING') {
+      res.status(403).json({ error: 'Your company registration is still under review by the Super Admin.' });
+      return;
+    }
+
+    if (company.status === 'REJECTED') {
+      res.status(403).json({ error: 'Your company registration has been rejected. Please contact the platform administrator.' });
+      return;
+    }
+
+    if (company.status === 'SUSPENDED' || company.status === 'DEACTIVATED') {
+      res.status(403).json({ error: 'Your company account is not currently active.' });
+      return;
+    }
+
+    const valid = await comparePassword(password, user.password_hash as string);
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid credentials' });
+      return;
+    }
+
+    const normalizedRole = String(user.role).toUpperCase() as JwtPayload['role'];
+    const schema = company.schema_name;
+
+    const payload: JwtPayload = {
+      userId: user.id as string,
+      companyId: company.id,
+      schemaName: schema,
+      companyCode: company.company_code,
+      domain: company.domain,
+      role: normalizedRole,
+      email: user.email as string | undefined,
+      internId: user.intern_id as string | undefined,
+      permissions: (user.permissions as string[] | null) ?? [],
+    };
+
+    const token = jwt.sign(payload, process.env.JWT_SECRET || 'dev-secret', {
+      expiresIn: '24h',
+    });
+
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: user.first_name,
+        lastName: user.last_name,
+        role: normalizedRole,
+        employeeId: user.employee_id,
+        internId: user.intern_id,
+        mustChangePassword: user.must_change_password,
+        permissions: (user.permissions as string[] | null) ?? [],
+      },
+      company: {
+        id: company.id,
+        name: company.name,
+        domain: company.domain,
+        logoUrl: company.logo_url,
+        branding: company.branding,
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+router.get('/me', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  try {
+    const payload = jwt.verify(
+      authHeader.slice(7),
+      process.env.JWT_SECRET || 'dev-secret'
+    ) as JwtPayload;
+
+    await ensureTenantUserPermissions(payload.schemaName);
+
+    const user = await queryOne(
+      `SELECT id, email, first_name, last_name, role, employee_id, intern_id, department_id, team_id, permissions
+       FROM ${tenantTable(payload.schemaName, 'users')} WHERE id = $1`,
+      [payload.userId]
+    );
+
+    const company = await queryOne<Company>(
+      'SELECT id, name, domain, company_code, logo_url, branding FROM companies WHERE id = $1',
+      [payload.companyId]
+    );
+
+    res.json({ user, company });
+  } catch {
+    res.status(401).json({ error: 'Invalid token' });
+  }
+});
+
+export default router;

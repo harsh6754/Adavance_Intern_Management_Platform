@@ -1,0 +1,529 @@
+import { Router } from 'express';
+import { authenticate } from '../middleware/auth';
+import { requirePlatformAdmin } from '../middleware/rbac';
+import { query, queryOne, tenantTable } from '../db';
+
+const router = Router();
+
+const COMPANY_QUERY = "SELECT id, name, domain, company_code, logo_url, status, created_at, updated_at, schema_name FROM companies WHERE domain != 'platform' ORDER BY created_at DESC";
+
+async function buildCompanyCounts(company: { schema_name: string }) {
+  const employeeCountRow = await queryOne<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')} WHERE role != 'INTERN'`
+  );
+  const userCountRow = await queryOne<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')}`
+  );
+  const internCountRow = await queryOne<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')}`
+  );
+  const activeInternCountRow = await queryOne<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'ACTIVE'`
+  );
+
+  return {
+    employeeCount: parseInt(employeeCountRow?.count || '0', 10),
+    totalUsers: parseInt(userCountRow?.count || '0', 10),
+    internCount: parseInt(internCountRow?.count || '0', 10),
+    activeInternCount: parseInt(activeInternCountRow?.count || '0', 10),
+  };
+}
+
+router.get('/dashboard', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const companies = await query<{
+      id: string;
+      name: string;
+      domain: string;
+      company_code: string;
+      logo_url: string;
+      status: string;
+      created_at: string;
+      updated_at: string;
+      schema_name: string;
+    }>(COMPANY_QUERY);
+
+    const companyMetrics = await Promise.all(companies.map(async (company) => {
+      const counts = await buildCompanyCounts(company);
+      return {
+        ...company,
+        ...counts,
+      };
+    }));
+
+    const totals = {
+      totalCompanies: companies.length,
+      activeCompanies: companies.filter((company) => company.status === 'ACTIVE').length,
+      pendingCompanies: companies.filter((company) => company.status === 'PENDING').length,
+      suspendedCompanies: companies.filter((company) => company.status === 'SUSPENDED').length,
+      rejectedCompanies: companies.filter((company) => company.status === 'REJECTED').length,
+      totalEmployees: companyMetrics.reduce((sum, item) => sum + item.employeeCount, 0),
+      totalInterns: companyMetrics.reduce((sum, item) => sum + item.internCount, 0),
+      totalUsers: companyMetrics.reduce((sum, item) => sum + item.totalUsers, 0),
+      newCompaniesThisMonth: companies.filter((company) => {
+        const created = new Date(company.created_at);
+        const now = new Date();
+        return created.getUTCFullYear() === now.getUTCFullYear() && created.getUTCMonth() === now.getUTCMonth();
+      }).length,
+      newCompaniesThisYear: companies.filter((company) => {
+        const created = new Date(company.created_at);
+        const now = new Date();
+        return created.getUTCFullYear() === now.getUTCFullYear();
+      }).length,
+    };
+
+    const companyRegistrationTrend = await query<{
+      month: string;
+      count: number;
+    }>(
+      `SELECT to_char(date_trunc('month', created_at), 'Mon YYYY') AS month,
+              COUNT(*)::int AS count
+       FROM companies
+       WHERE domain != 'platform'
+       GROUP BY date_trunc('month', created_at)
+       ORDER BY date_trunc('month', created_at)`
+    );
+
+    const topCompaniesByEmployees = [...companyMetrics]
+      .sort((a, b) => b.employeeCount - a.employeeCount)
+      .slice(0, 5)
+      .map((company) => ({ name: company.name, count: company.employeeCount }));
+
+    const topCompaniesByInterns = [...companyMetrics]
+      .sort((a, b) => b.internCount - a.internCount)
+      .slice(0, 5)
+      .map((company) => ({ name: company.name, count: company.internCount }));
+
+    res.json({ totals, companyRegistrationTrend, topCompaniesByEmployees, topCompaniesByInterns, recentCompanies: companyMetrics.slice(0, 10) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load platform dashboard' });
+  }
+});
+
+router.get('/companies', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const companies = await query<{
+      id: string;
+      name: string;
+      domain: string;
+      company_code: string;
+      logo_url?: string;
+      status: string;
+      created_at: string;
+      updated_at: string;
+      schema_name: string;
+    }>(COMPANY_QUERY);
+
+    const companyDetails = await Promise.all(companies.map(async (company) => {
+      const counts = await buildCompanyCounts(company);
+      return {
+        id: company.id,
+        name: company.name,
+        domain: company.domain,
+        companyCode: company.company_code,
+        logoUrl: company.logo_url,
+        status: company.status,
+        registrationDate: company.created_at,
+        updatedAt: company.updated_at,
+        employeeCount: counts.employeeCount,
+        internCount: counts.internCount,
+        totalUsers: counts.totalUsers,
+      };
+    }));
+
+    res.json(companyDetails);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load company roster' });
+  }
+});
+
+router.get('/companies/:domain', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const company = await queryOne<{
+      id: string;
+      name: string;
+      domain: string;
+      company_code: string;
+      email: string;
+      hr_name: string;
+      hr_email: string;
+      hr_phone: string;
+      status: string;
+      created_at: string;
+      updated_at: string;
+      schema_name: string;
+    }>(
+      'SELECT id, name, domain, company_code, email, hr_name, hr_email, hr_phone, status, created_at, updated_at, schema_name FROM companies WHERE domain = $1',
+      [req.params.domain.toLowerCase()]
+    );
+
+    if (!company) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+
+    const counts = await buildCompanyCounts(company);
+    res.json({
+      id: company.id,
+      name: company.name,
+      domain: company.domain,
+      companyCode: company.company_code,
+      email: company.email,
+      hrName: company.hr_name,
+      hrEmail: company.hr_email,
+      hrPhone: company.hr_phone,
+      status: company.status,
+      registrationDate: company.created_at,
+      updatedAt: company.updated_at,
+      ...counts,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load company details' });
+  }
+});
+
+router.get('/employees', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const companies = await query<{
+      name: string;
+      domain: string;
+      schema_name: string;
+    }>('SELECT name, domain, schema_name FROM companies WHERE domain != $1', ['platform']);
+
+    const companyEmployees = await Promise.all(companies.map(async (company) => {
+      const employeeCountRow = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')} WHERE role != 'INTERN'`
+      );
+      return {
+        company: company.name,
+        domain: company.domain,
+        employeeCount: parseInt(employeeCountRow?.count || '0', 10),
+      };
+    }));
+
+    const totalEmployees = companyEmployees.reduce((sum, row) => sum + row.employeeCount, 0);
+
+    res.json({
+      totalEmployees,
+      distributionByCompany: companyEmployees.sort((a, b) => b.employeeCount - a.employeeCount),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load employee analytics' });
+  }
+});
+
+router.get('/interns', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const companies = await query<{
+      name: string;
+      domain: string;
+      schema_name: string;
+    }>('SELECT name, domain, schema_name FROM companies WHERE domain != $1', ['platform']);
+
+    const internCompanies = await Promise.all(companies.map(async (company) => {
+      const internCountRow = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')}`
+      );
+      const activeInternCountRow = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'ACTIVE'`
+      );
+      const completedInternCountRow = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'COMPLETED'`
+      );
+      return {
+        company: company.name,
+        domain: company.domain,
+        internCount: parseInt(internCountRow?.count || '0', 10),
+        activeInternCount: parseInt(activeInternCountRow?.count || '0', 10),
+        completedInternCount: parseInt(completedInternCountRow?.count || '0', 10),
+      };
+    }));
+
+    const totalInterns = internCompanies.reduce((sum, row) => sum + row.internCount, 0);
+    const totalActive = internCompanies.reduce((sum, row) => sum + row.activeInternCount, 0);
+    const totalCompleted = internCompanies.reduce((sum, row) => sum + row.completedInternCount, 0);
+
+    res.json({
+      totalInterns,
+      activeInterns: totalActive,
+      completedInterns: totalCompleted,
+      distributionByCompany: internCompanies.sort((a, b) => b.internCount - a.internCount),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load intern analytics' });
+  }
+});
+
+router.get('/analytics', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const companies = await query<{
+      id: string;
+      name: string;
+      domain: string;
+      status: string;
+      created_at: string;
+      schema_name: string;
+    }>(COMPANY_QUERY);
+
+    const roleTotals: Record<string, number> = { COMPANY_ADMINS: 0, EMPLOYEES: 0, INTERNS: 0 };
+
+    await Promise.all(companies.map(async (company) => {
+      const roleRows = await query<{ role: string; count: number }>(
+        `SELECT role, COUNT(*)::int AS count FROM ${tenantTable(company.schema_name, 'users')} GROUP BY role`
+      );
+      roleRows.forEach((roleRow) => {
+        const role = roleRow.role?.toUpperCase();
+        if (role === 'INTERN') {
+          roleTotals.INTERNS += roleRow.count;
+        } else if (['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(role)) {
+          roleTotals.COMPANY_ADMINS += roleRow.count;
+        } else {
+          roleTotals.EMPLOYEES += roleRow.count;
+        }
+      });
+    }));
+
+    const companyStatusDistribution = companies.reduce(
+      (acc, company) => {
+        const status = company.status.toUpperCase();
+        acc[status] = (acc[status] || 0) + 1;
+        return acc;
+      },
+      {} as Record<string, number>
+    );
+
+    const registrationTrend = await query<{ month: string; count: number }>(
+      `SELECT to_char(date_trunc('month', created_at), 'Mon YYYY') AS month,
+              COUNT(*)::int AS count
+       FROM companies
+       WHERE domain != 'platform'
+       GROUP BY date_trunc('month', created_at)
+       ORDER BY date_trunc('month', created_at)`
+    );
+
+    res.json({
+      userDistribution: [
+        { label: 'Company Admins', value: roleTotals.COMPANY_ADMINS },
+        { label: 'Employees', value: roleTotals.EMPLOYEES },
+        { label: 'Interns', value: roleTotals.INTERNS },
+      ],
+      companyStatusDistribution: Object.entries(companyStatusDistribution).map(([label, value]) => ({ label, value })),
+      registrationTrend,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load analytics summaries' });
+  }
+});
+
+router.get('/activity', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const events = await query<{
+      name: string;
+      domain: string;
+      status: string;
+      created_at: string;
+      updated_at: string;
+    }>(
+      `SELECT name, domain, status, created_at, updated_at
+       FROM companies
+       WHERE domain != 'platform'
+       ORDER BY updated_at DESC
+       LIMIT 10`
+    );
+
+    const timeline = events.map((event) => {
+      let action = 'Registered';
+      if (event.status === 'ACTIVE') action = 'Approved';
+      if (event.status === 'SUSPENDED') action = 'Suspended';
+      if (event.status === 'REJECTED') action = 'Rejected';
+      if (event.status === 'PENDING') action = 'Registration submitted';
+      return {
+        company: event.name,
+        domain: event.domain,
+        status: event.status,
+        action,
+        timestamp: event.updated_at || event.created_at,
+      };
+    });
+
+    res.json(timeline);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load platform activity' });
+  }
+});
+
+router.get('/notifications', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const companies = await query<{
+      name: string;
+      domain: string;
+      status: string;
+      updated_at: string;
+      created_at: string;
+    }>(
+      `SELECT name, domain, status, created_at, updated_at
+       FROM companies
+       WHERE domain != 'platform'
+       ORDER BY updated_at DESC
+       LIMIT 30`
+    );
+
+    const notifications = companies.map((company) => {
+      const status = company.status.toUpperCase();
+      const action = status === 'PENDING'
+        ? 'Pending approval'
+        : status === 'ACTIVE'
+        ? 'Company active'
+        : status === 'SUSPENDED'
+        ? 'Company suspended'
+        : status === 'REJECTED'
+        ? 'Company rejected'
+        : 'Status updated';
+
+      return {
+        company: company.name,
+        domain: company.domain,
+        status: company.status,
+        message: `${company.name} is currently ${company.status.toLowerCase()}.`,
+        action,
+        timestamp: company.updated_at || company.created_at,
+      };
+    });
+
+    res.json({ notifications });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load platform notifications' });
+  }
+});
+
+router.post('/notifications/broadcast', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const { title, message, type = 'INFO' } = req.body;
+    if (!title || !message) {
+      res.status(400).json({ error: 'title and message are required' });
+      return;
+    }
+
+    const companies = await query<{ schema_name: string; name: string }>(
+      `SELECT schema_name, name FROM companies WHERE domain != 'platform'`
+    );
+
+    let recipientCount = 0;
+
+    for (const company of companies) {
+      const users = await query<{ id: string }>(
+        `SELECT id FROM ${tenantTable(company.schema_name, 'users')} WHERE is_active = true`
+      );
+
+      await Promise.all(users.map((user) =>
+        query(
+          `INSERT INTO ${tenantTable(company.schema_name, 'notifications')} (user_id, title, message, type)
+           VALUES ($1, $2, $3, $4)`,
+          [user.id, title, message, type]
+        )
+      ));
+
+      recipientCount += users.length;
+    }
+
+    res.status(201).json({ message: 'Broadcast sent', recipientCount });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to send broadcast notifications' });
+  }
+});
+
+router.get('/audit-logs', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const companies = await query<{
+      name: string;
+      domain: string;
+      schema_name: string;
+    }>('SELECT name, domain, schema_name FROM companies WHERE domain != $1', ['platform']);
+
+    const auditEntries = await Promise.all(companies.map(async (company) => {
+      try {
+        const rows = await query<{
+          id: string;
+          user_id: string | null;
+          action: string;
+          entity_type: string | null;
+          entity_id: string | null;
+          details: unknown;
+          ip_address: string | null;
+          created_at: string;
+        }>(
+          `SELECT id, user_id, action, entity_type, entity_id, details, ip_address, created_at
+           FROM ${tenantTable(company.schema_name, 'audit_logs')}
+           ORDER BY created_at DESC
+           LIMIT 20`
+        );
+
+        return rows.map((row) => ({
+          company: company.name,
+          domain: company.domain,
+          ...row,
+        }));
+      } catch (err) {
+        console.warn(`Unable to query audit logs for company ${company.name}`, err);
+        return [];
+      }
+    }));
+
+    const flattened = auditEntries.flat().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).slice(0, 100);
+    res.json({ auditLogs: flattened });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load audit logs' });
+  }
+});
+
+router.get('/settings', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const platformCompany = await queryOne<{ branding: unknown; policies: unknown }>(
+      `SELECT branding, policies FROM companies WHERE domain = 'platform'`
+    );
+
+    res.json({
+      branding: platformCompany?.branding || {},
+      policies: platformCompany?.policies || {},
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load platform settings' });
+  }
+});
+
+router.patch('/settings', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const { branding, policies } = req.body;
+    const platformBranding = branding ? JSON.stringify(branding) : undefined;
+    const platformPolicies = policies ? JSON.stringify(policies) : undefined;
+
+    const result = await query(
+      `INSERT INTO companies (domain, company_code, schema_name, name, status, branding, policies, created_at, updated_at)
+       VALUES ('platform', 'PLATFORM', 'platform', 'Platform Admin', 'ACTIVE', $1, $2, NOW(), NOW())
+       ON CONFLICT (domain) DO UPDATE SET
+         branding = COALESCE($1, companies.branding),
+         policies = COALESCE($2, companies.policies),
+         updated_at = NOW()
+       RETURNING branding, policies`,
+      [platformBranding || null, platformPolicies || null]
+    );
+
+    res.json(result[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update platform settings' });
+  }
+});
+
+export default router;

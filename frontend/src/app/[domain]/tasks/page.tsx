@@ -1,0 +1,581 @@
+'use client';
+
+import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import { DashboardLayout } from '@/components/DashboardLayout';
+import { useAuth, useApi } from '@/lib/auth-context';
+import { API_BASE } from '@/lib/api';
+
+interface Task {
+  id: string;
+  title: string;
+  description: string;
+  instructions?: string;
+  status: string;
+  priority: string;
+  start_date?: string;
+  due_date?: string;
+  assignee_name?: string;
+  attachment_count?: number;
+}
+
+interface InternOption {
+  id: string;
+  user_id: string;
+  first_name: string;
+  last_name: string;
+  email?: string;
+  intern_id?: string;
+  team_id?: string;
+}
+
+interface TeamOption {
+  id: string;
+  name: string;
+}
+
+interface AttachmentPayload {
+  name: string;
+  type: 'DOCUMENT' | 'VIDEO';
+  mimeType: string;
+  size: number;
+  content: string;
+}
+
+interface TaskAttachment {
+  id: string;
+  attachment_type: string;
+  file_name: string;
+  mime_type: string;
+  file_size_bytes: number;
+  created_at: string;
+}
+
+type PreviewKind = 'document' | 'video' | 'text' | 'unsupported';
+
+interface PreviewState {
+  taskId: string;
+  attachment: TaskAttachment;
+  kind: PreviewKind;
+  previewUrl?: string;
+  previewText?: string;
+}
+
+export default function TasksPage({ params }: { params: { domain: string } }) {
+  const { user, token } = useAuth();
+  const apiClient = useApi();
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [selectedInternIds, setSelectedInternIds] = useState<string[]>([]);
+  const [selectedTeamId, setSelectedTeamId] = useState('');
+  const [priority, setPriority] = useState('MEDIUM');
+  const [startDate, setStartDate] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [selectedAttachments, setSelectedAttachments] = useState<AttachmentPayload[]>([]);
+  const [internOptions, setInternOptions] = useState<InternOption[]>([]);
+  const [teamOptions, setTeamOptions] = useState<TeamOption[]>([]);
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+  const [taskAttachments, setTaskAttachments] = useState<Record<string, TaskAttachment[]>>({});
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const [isCreating, setIsCreating] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [formSuccess, setFormSuccess] = useState('');
+  const normalizedRole = user?.role?.toUpperCase() || '';
+  const isIntern = normalizedRole === 'INTERN';
+  const canAssignTasks = ['TEAM_LEAD', 'MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN'].includes(normalizedRole);
+
+  const load = () => apiClient.get<Task[]>(`/${params.domain}/tasks`).then(setTasks).catch(() => {});
+
+  useEffect(() => {
+    load();
+    apiClient.get<InternOption[]>(`/${params.domain}/interns`).then(setInternOptions).catch(() => {});
+    apiClient.get<TeamOption[]>(`/${params.domain}/teams`).then(setTeamOptions).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (preview?.previewUrl) {
+        URL.revokeObjectURL(preview.previewUrl);
+      }
+    };
+  }, [preview?.previewUrl]);
+
+  const submitTask = async (id: string) => {
+    await apiClient.patch(`/${params.domain}/tasks/${id}/submit`, { notes: 'Submitted via dashboard' });
+    load();
+  };
+
+  const handleFileSelection = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    const attachments = await Promise.all(
+      files.map((file) => {
+        return new Promise<AttachmentPayload>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = reader.result;
+            if (typeof result !== 'string') {
+              reject(new Error('Unable to read selected file.'));
+              return;
+            }
+            const extension = `.${file.name.split('.').pop()?.toLowerCase() || ''}`;
+            const isVideo = ['.mp4', '.mov', '.avi', '.webm', '.mkv', '.mpeg', '.mpg'].includes(extension);
+            resolve({
+              name: file.name,
+              type: isVideo ? 'VIDEO' : 'DOCUMENT',
+              mimeType: file.type || 'application/octet-stream',
+              size: file.size,
+              content: result.split(',')[1] || '',
+            });
+          };
+          reader.onerror = () => reject(new Error('Unable to read selected file.'));
+          reader.readAsDataURL(file);
+        });
+      })
+    );
+
+    setSelectedAttachments((current) => [...current, ...attachments]);
+    event.target.value = '';
+  };
+
+  const removeAttachmentFromSelection = (index: number) => {
+    setSelectedAttachments((current) => current.filter((_, currentIndex) => currentIndex !== index));
+  };
+
+  const handleCreateTask = async (event: FormEvent) => {
+    event.preventDefault();
+    setIsCreating(true);
+    setFormError('');
+    setFormSuccess('');
+
+    try {
+      const selectedInternUserIds = selectedInternIds.filter(Boolean);
+      const teamInternUserIds = selectedTeamId
+        ? internOptions.filter((intern) => intern.team_id === selectedTeamId).map((intern) => intern.user_id)
+        : [];
+      const assignees = Array.from(new Set([...selectedInternUserIds, ...teamInternUserIds]));
+
+      if (!title.trim() || assignees.length === 0) {
+        setFormError('Title and at least one assignee are required.');
+        setIsCreating(false);
+        return;
+      }
+
+      await apiClient.post(`/${params.domain}/tasks`, {
+        title: title.trim(),
+        description: description.trim(),
+        instructions: instructions.trim(),
+        assignedTo: assignees,
+        teamId: selectedTeamId || undefined,
+        priority,
+        startDate: startDate || undefined,
+        dueDate: dueDate || undefined,
+        attachments: selectedAttachments,
+      });
+
+      setFormSuccess('Task created successfully.');
+      setTitle('');
+      setDescription('');
+      setInstructions('');
+      setSelectedInternIds([]);
+      setSelectedTeamId('');
+      setPriority('MEDIUM');
+      setStartDate('');
+      setDueDate('');
+      setSelectedAttachments([]);
+      load();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Unable to create task.');
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const loadTaskAttachments = async (taskId: string) => {
+    if (taskAttachments[taskId]) {
+      return;
+    }
+    const attachments = await apiClient.get<TaskAttachment[]>(`/${params.domain}/tasks/${taskId}/attachments`);
+    setTaskAttachments((current) => ({ ...current, [taskId]: attachments }));
+  };
+
+  const toggleTaskDetails = async (taskId: string) => {
+    if (expandedTaskId === taskId) {
+      setExpandedTaskId(null);
+      setPreview(null);
+      setPreviewZoom(1);
+      return;
+    }
+    setExpandedTaskId(taskId);
+    await loadTaskAttachments(taskId);
+  };
+
+  const getAttachmentKind = (attachment: TaskAttachment): PreviewKind => {
+    const extension = `.${(attachment.file_name.split('.').pop() || '').toLowerCase()}`;
+    const videoExtensions = ['.mp4', '.mov', '.avi', '.webm', '.mkv', '.mpeg', '.mpg'];
+    const textExtensions = ['.txt', '.md', '.json', '.csv'];
+    if (videoExtensions.includes(extension) || attachment.mime_type.includes('video/')) {
+      return 'video';
+    }
+    if (textExtensions.includes(extension) || attachment.mime_type.startsWith('text/')) {
+      return 'text';
+    }
+    if (attachment.mime_type.includes('pdf') || extension === '.pdf') {
+      return 'document';
+    }
+    return 'unsupported';
+  };
+
+  const openAttachment = async (taskId: string, attachment: TaskAttachment) => {
+    try {
+      setPreviewZoom(1);
+      const response = await fetch(`${API_BASE}/${params.domain}/tasks/${taskId}/attachments/${attachment.id}/file`, {
+        headers: {
+          Authorization: `Bearer ${token}` || '',
+        },
+      });
+      if (!response.ok) {
+        throw new Error('Unable to load attachment.');
+      }
+
+      const kind = getAttachmentKind(attachment);
+      if (kind === 'video') {
+        const blob = await response.blob();
+        const previewUrl = URL.createObjectURL(blob);
+        setPreview({ taskId, attachment, kind, previewUrl });
+        return;
+      }
+
+      if (kind === 'text') {
+        const text = await response.text();
+        setPreview({ taskId, attachment, kind, previewText: text });
+        return;
+      }
+
+      const blob = await response.blob();
+      const previewUrl = URL.createObjectURL(blob);
+      setPreview({ taskId, attachment, kind: kind === 'document' ? 'document' : 'unsupported', previewUrl });
+    } catch {
+      setPreview({ taskId, attachment, kind: 'unsupported' });
+    }
+  };
+
+  const downloadAttachment = async (taskId: string, attachment: TaskAttachment) => {
+    const response = await fetch(`${API_BASE}/${params.domain}/tasks/${taskId}/attachments/${attachment.id}/file`, {
+      headers: {
+        Authorization: `Bearer ${token}` || '',
+      },
+    });
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = attachment.file_name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const addMoreAttachments = async (taskId: string, event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    if (files.length === 0) {
+      return;
+    }
+
+    const attachments = await Promise.all(
+      files.map((file) => {
+        return new Promise<AttachmentPayload>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = reader.result;
+            if (typeof result !== 'string') {
+              reject(new Error('Unable to read selected file.'));
+              return;
+            }
+            const extension = `.${file.name.split('.').pop()?.toLowerCase() || ''}`;
+            const isVideo = ['.mp4', '.mov', '.avi', '.webm', '.mkv', '.mpeg', '.mpg'].includes(extension);
+            resolve({
+              name: file.name,
+              type: isVideo ? 'VIDEO' : 'DOCUMENT',
+              mimeType: file.type || 'application/octet-stream',
+              size: file.size,
+              content: result.split(',')[1] || '',
+            });
+          };
+          reader.onerror = () => reject(new Error('Unable to read selected file.'));
+          reader.readAsDataURL(file);
+        });
+      })
+    );
+
+    await apiClient.post(`/${params.domain}/tasks/${taskId}/attachments`, {
+      attachments,
+    });
+    const refreshed = await apiClient.get<TaskAttachment[]>(`/${params.domain}/tasks/${taskId}/attachments`);
+    setTaskAttachments((current) => ({ ...current, [taskId]: refreshed }));
+    event.target.value = '';
+  };
+
+  const removeExistingAttachment = async (taskId: string, attachmentId: string) => {
+    await apiClient.delete(`/${params.domain}/tasks/${taskId}/attachments/${attachmentId}`);
+    const refreshed = await apiClient.get<TaskAttachment[]>(`/${params.domain}/tasks/${taskId}/attachments`);
+    setTaskAttachments((current) => ({ ...current, [taskId]: refreshed }));
+  };
+
+  const getAttachmentIcon = (attachment: TaskAttachment) => {
+    const extension = `.${(attachment.file_name.split('.').pop() || '').toLowerCase()}`;
+    if (getAttachmentKind(attachment) === 'video') {
+      return '🎥';
+    }
+    if (extension === '.pdf') return '📄';
+    if (extension === '.xlsx' || extension === '.xls') return '📊';
+    if (extension === '.pptx' || extension === '.ppt') return '📑';
+    if (extension === '.txt') return '📝';
+    if (extension === '.zip') return '🗜️';
+    return '📄';
+  };
+
+  const statusColor: Record<string, string> = {
+    PENDING: 'bg-yellow-100 text-yellow-700',
+    IN_PROGRESS: 'bg-blue-100 text-blue-700',
+    SUBMITTED: 'bg-purple-100 text-purple-700',
+    COMPLETED: 'bg-green-100 text-green-700',
+    OVERDUE: 'bg-red-100 text-red-700',
+  };
+
+  return (
+    <DashboardLayout domain={params.domain}>
+      <h2 className="text-2xl font-bold mb-6">Tasks</h2>
+      {canAssignTasks && (
+        <form onSubmit={handleCreateTask} className="card mb-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-lg font-semibold">Create New Task</h3>
+            <span className="text-sm text-gray-500">Assign with instructions and shared resources</span>
+          </div>
+
+          {formError && <p className="text-sm text-red-600">{formError}</p>}
+          {formSuccess && <p className="text-sm text-green-600">{formSuccess}</p>}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="block text-sm font-medium mb-1">Title</label>
+              <input value={title} onChange={(e) => setTitle(e.target.value)} className="w-full border rounded px-3 py-2" placeholder="Task title" required />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Priority</label>
+              <select value={priority} onChange={(e) => setPriority(e.target.value)} className="w-full border rounded px-3 py-2">
+                <option value="LOW">Low</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="HIGH">High</option>
+                <option value="CRITICAL">Critical</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="block text-sm font-medium mb-1">Start date</label>
+              <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full border rounded px-3 py-2" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Due date</label>
+              <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="w-full border rounded px-3 py-2" />
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="block text-sm font-medium mb-1">Assignee(s)</label>
+              <select
+                multiple
+                value={selectedInternIds}
+                onChange={(e) => setSelectedInternIds(Array.from(e.target.selectedOptions, (option) => option.value))}
+                className="w-full border rounded px-3 py-2 min-h-[120px]"
+              >
+                {internOptions.map((intern) => (
+                  <option key={intern.user_id} value={intern.user_id}>
+                    {intern.first_name} {intern.last_name} {intern.intern_id ? `(${intern.intern_id})` : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">Hold Ctrl/Cmd to select multiple interns.</p>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium mb-1">Intern Group (optional)</label>
+              <select value={selectedTeamId} onChange={(e) => setSelectedTeamId(e.target.value)} className="w-full border rounded px-3 py-2">
+                <option value="">No group selected</option>
+                {teamOptions.map((team) => (
+                  <option key={team.id} value={team.id}>{team.name}</option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">Assign to every intern in the selected group.</p>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium mb-1">Description</label>
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} className="w-full border rounded px-3 py-2" rows={3} placeholder="Describe the task" />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium mb-1">Instructions</label>
+            <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} className="w-full border rounded px-3 py-2" rows={3} placeholder="Helpful guidance, steps, or expectations" />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium mb-1">Attachments (optional)</label>
+            <input type="file" multiple onChange={handleFileSelection} className="w-full border rounded px-3 py-2" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
+            {selectedAttachments.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {selectedAttachments.map((attachment, index) => (
+                  <div key={`${attachment.name}-${index}`} className="flex items-center justify-between rounded border px-3 py-2 text-sm">
+                    <span>{attachment.name} ({attachment.type.toLowerCase()})</span>
+                    <button type="button" onClick={() => removeAttachmentFromSelection(index)} className="text-red-600">Remove</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button type="submit" disabled={isCreating} className="btn-primary px-4 py-2">
+            {isCreating ? 'Creating...' : 'Create Task'}
+          </button>
+        </form>
+      )}
+
+      <div className="space-y-4">
+        {tasks.map((task) => (
+          <div key={task.id} className="card space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-semibold">{task.title}</h3>
+                <p className="text-sm text-gray-600 mt-1">{task.description}</p>
+                {task.instructions && <p className="text-sm text-gray-700 mt-2">Instructions: {task.instructions}</p>}
+                {!isIntern && task.assignee_name && (
+                  <p className="text-xs text-gray-400 mt-1">Assigned to: {task.assignee_name}</p>
+                )}
+                <p className="text-xs text-gray-500 mt-2">Priority: {task.priority || 'MEDIUM'} • Start: {task.start_date ? new Date(task.start_date).toLocaleDateString() : '—'} • Due: {task.due_date ? new Date(task.due_date).toLocaleDateString() : '—'} • Attachments: {task.attachment_count || 0}</p>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className={`px-2 py-1 rounded text-xs font-medium ${statusColor[task.status] || 'bg-gray-100'}`}>
+                  {task.status}
+                </span>
+                {isIntern && task.status === 'PENDING' && (
+                  <button onClick={() => submitTask(task.id)} className="btn-primary text-sm py-1.5 px-3">Submit</button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => toggleTaskDetails(task.id)} className="text-sm text-blue-600 underline">
+                {expandedTaskId === task.id ? 'Hide details' : 'View details'}
+              </button>
+            </div>
+
+            {expandedTaskId === task.id && (
+              <div className="rounded border border-gray-200 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-medium">Task resources</h4>
+                  {canAssignTasks && (
+                    <label className="text-sm text-blue-600 cursor-pointer">
+                      Add attachments
+                      <input type="file" multiple className="hidden" onChange={(event) => addMoreAttachments(task.id, event)} accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
+                    </label>
+                  )}
+                </div>
+
+                {(taskAttachments[task.id] || []).length === 0 ? (
+                  <p className="text-sm text-gray-500">No attachments yet.</p>
+                ) : (
+                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    {(taskAttachments[task.id] || []).map((attachment) => {
+                      const kind = getAttachmentKind(attachment);
+                      return (
+                        <div key={attachment.id} className="rounded border border-gray-200 p-3 bg-gray-50">
+                          <div className="flex items-center justify-between">
+                            <div className="text-3xl">{getAttachmentIcon(attachment)}</div>
+                            <span className="rounded-full bg-white px-2 py-1 text-[11px] font-medium text-gray-600">
+                              {kind === 'video' ? 'Video' : 'Document'}
+                            </span>
+                          </div>
+                          <p className="mt-3 font-medium text-sm">{attachment.file_name}</p>
+                          <p className="mt-1 text-xs text-gray-500">{attachment.attachment_type.toLowerCase()} • {(attachment.file_size_bytes / (1024 * 1024)).toFixed(2)} MB</p>
+                          <div className="mt-4 flex flex-wrap gap-2">
+                            <button type="button" onClick={() => openAttachment(task.id, attachment)} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white">
+                              {kind === 'video' ? 'Play' : 'View'}
+                            </button>
+                            <button type="button" onClick={() => downloadAttachment(task.id, attachment)} className="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700">
+                              Download
+                            </button>
+                            {canAssignTasks && (
+                              <button type="button" onClick={() => removeExistingAttachment(task.id, attachment.id)} className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-600">
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+        {tasks.length === 0 && <div className="card text-gray-500 text-center py-8">No tasks assigned</div>}
+      </div>
+
+      {preview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-5xl rounded-lg bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b px-4 py-3">
+              <div>
+                <p className="font-semibold">{preview.attachment.file_name}</p>
+                <p className="text-sm text-gray-500">{preview.kind === 'video' ? 'Video preview' : 'Document preview'}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                {(preview.kind === 'document' || preview.kind === 'text') && (
+                  <>
+                    <button type="button" onClick={() => setPreviewZoom((current) => Math.max(0.8, current - 0.1))} className="rounded border px-3 py-1.5 text-sm">
+                      −
+                    </button>
+                    <button type="button" onClick={() => setPreviewZoom((current) => Math.min(2, current + 0.1))} className="rounded border px-3 py-1.5 text-sm">
+                      +
+                    </button>
+                  </>
+                )}
+                <button type="button" onClick={() => downloadAttachment(preview.taskId, preview.attachment)} className="rounded border px-3 py-1.5 text-sm">
+                  Download
+                </button>
+                <button type="button" onClick={() => { setPreview(null); setPreviewZoom(1); }} className="rounded border px-3 py-1.5 text-sm">
+                  Close
+                </button>
+              </div>
+            </div>
+            <div className="max-h-[75vh] overflow-auto bg-gray-50 p-4">
+              {preview.kind === 'video' && preview.previewUrl && (
+                <video controls autoPlay className="mx-auto w-full max-w-4xl rounded-lg bg-black" src={preview.previewUrl} />
+              )}
+              {preview.kind === 'document' && preview.previewUrl && (
+                <iframe src={preview.previewUrl} className="h-[70vh] w-full rounded-lg border" />
+              )}
+              {preview.kind === 'text' && preview.previewText && (
+                <pre className="whitespace-pre-wrap rounded-lg border bg-white p-4 text-sm" style={{ zoom: previewZoom }}>
+                  {preview.previewText}
+                </pre>
+              )}
+              {preview.kind === 'unsupported' && (
+                <div className="rounded-lg border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-600">
+                  This file type cannot be previewed inline, but you can still download it from the resource card.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </DashboardLayout>
+  );
+}

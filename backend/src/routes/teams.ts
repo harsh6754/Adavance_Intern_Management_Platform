@@ -1,0 +1,55 @@
+import { Router, Request, Response } from 'express';
+import Joi from 'joi';
+import { query, queryOne, tenantTable } from '../db';
+import { authenticate, resolveTenant } from '../middleware/auth';
+import { requireMinRole, requireSameTenant } from '../middleware/rbac';
+
+const router = Router({ mergeParams: true });
+
+const teamSchema = Joi.object({
+  name: Joi.string().required(),
+  departmentId: Joi.string().uuid().required(),
+  leadUserId: Joi.string().uuid().allow(null),
+  description: Joi.string().allow('', null),
+});
+
+router.use('/:domain/teams', authenticate, resolveTenant, requireSameTenant);
+
+router.get('/:domain/teams', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    const teams = await query(
+      `SELECT t.*, d.name AS department_name,
+              u.first_name || ' ' || u.last_name AS lead_name
+       FROM ${tenantTable(schema, 'teams')} t
+       JOIN ${tenantTable(schema, 'departments')} d ON t.department_id = d.id
+       LEFT JOIN ${tenantTable(schema, 'users')} u ON t.lead_user_id = u.id
+       ORDER BY t.name`
+    );
+    res.json(teams);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch teams' });
+  }
+});
+
+router.post('/:domain/teams', requireMinRole('PRIMARY_ADMIN'), async (req: Request, res: Response) => {
+  try {
+    const { error, value } = teamSchema.validate(req.body);
+    if (error) {
+      res.status(400).json({ error: error.details[0].message });
+      return;
+    }
+
+    const schema = req.tenantSchema!;
+    const team = await queryOne(
+      `INSERT INTO ${tenantTable(schema, 'teams')} (name, department_id, lead_user_id, description)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [value.name, value.departmentId, value.leadUserId, value.description]
+    );
+    res.status(201).json(team);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to create team' });
+  }
+});
+
+export default router;

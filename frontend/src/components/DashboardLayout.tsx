@@ -1,0 +1,182 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import {
+  LayoutDashboard, Users, CheckSquare, Clock, Award, Settings, ShieldCheck,
+  LogOut, Building2, BarChart3, Bell, Video, Menu, X, Sparkles, Image, FileText, User,
+} from 'lucide-react';
+import clsx from 'clsx';
+import { useAuth } from '@/lib/auth-context';
+
+type NavItem = {
+  href: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  minRole?: number;
+  requiredPermission?: string;
+};
+
+const tenantNavItems: NavItem[] = [
+  { href: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, minRole: 1 },
+  { href: 'interns', label: 'Interns', icon: Users, minRole: 2 },
+  { href: 'tasks', label: 'Tasks', icon: CheckSquare, minRole: 1 },
+  { href: 'attendance', label: 'Attendance', icon: Clock, minRole: 1 },
+  { href: 'analytics', label: 'Analytics', icon: BarChart3, minRole: 3 },
+  { href: 'certificates', label: 'Certificates', icon: Award, minRole: 1 },
+  { href: 'employees', label: 'Employees', icon: Users, minRole: 3 },
+  { href: 'online-sessions', label: 'Online Sessions', icon: Video, minRole: 1, requiredPermission: 'CONDUCT_ONLINE_SESSION' },
+  { href: 'settings', label: 'Settings', icon: Settings, minRole: 6 },
+  { href: 'super-admin', label: 'Super Admin', icon: ShieldCheck, minRole: 7 },
+];
+
+const platformNavItems: NavItem[] = [
+  { href: 'super-admin', label: 'Dashboard', icon: LayoutDashboard },
+  { href: 'super-admin/companies', label: 'Companies', icon: Building2 },
+  { href: 'super-admin/employees', label: 'Employees', icon: Users },
+  { href: 'super-admin/interns', label: 'Interns', icon: Users },
+  { href: 'super-admin/analytics', label: 'Analytics', icon: BarChart3 },
+  { href: 'super-admin/content-management', label: 'Content Management', icon: Sparkles },
+  { href: 'super-admin/media-library', label: 'Media Library', icon: Image },
+  { href: 'super-admin/notifications', label: 'Notifications', icon: Bell },
+  { href: 'super-admin/audit-logs', label: 'Audit Logs', icon: FileText },
+  { href: 'super-admin/settings', label: 'Platform Settings', icon: Settings },
+  { href: 'super-admin/profile', label: 'Admin Profile', icon: User },
+];
+
+const ROLE_LEVEL: Record<string, number> = {
+  INTERN: 1, TEAM_LEAD: 2, MANAGER: 3, PRIMARY_ADMIN: 4, DIRECTOR: 5, SUPER_ADMIN: 6, PLATFORM_ADMIN: 7,
+};
+
+export function DashboardLayout({ domain, children }: { domain: string; children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { user, company, logout, isLoading } = useAuth();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setReady(true);
+    }
+  }, [isLoading]);
+
+  useEffect(() => {
+    if (!ready) {
+      return;
+    }
+    if (!user || !company || company.domain !== domain) {
+      router.replace('/login');
+    }
+  }, [ready, router, user, company, domain]);
+
+  if (isLoading || !ready || !user || !company || company.domain !== domain) {
+    return <div className="min-h-screen flex items-center justify-center bg-slate-50">Loading...</div>;
+  }
+
+  const userLevel = ROLE_LEVEL[user.role] || 0;
+  const navItems = user.role === 'PLATFORM_ADMIN' ? platformNavItems : tenantNavItems;
+  const primaryColor = company.branding?.primaryColor || '#2563eb';
+
+  const handleLogout = () => {
+    logout();
+    router.push('/login');
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50/70 lg:flex">
+      <aside className={clsx('fixed inset-y-0 left-0 z-30 w-72 border-r border-slate-200 bg-white shadow-sm transition-transform duration-200 lg:static lg:translate-x-0', mobileOpen ? 'translate-x-0' : '-translate-x-full')}>
+        <div className="flex h-full flex-col">
+          <div className="flex items-center justify-between border-b border-slate-200 p-5">
+            <div className="flex items-center gap-2">
+              {company.logo_url ? (
+                <img src={company.logo_url} alt="" className="h-8 w-8 rounded-lg object-cover" />
+              ) : (
+                <Building2 className="h-8 w-8" style={{ color: primaryColor }} />
+              )}
+              <div>
+                <p className="truncate text-sm font-semibold text-slate-900">{company.name}</p>
+                <p className="text-xs capitalize text-slate-500">{user.role.replace('_', ' ').toLowerCase()}</p>
+              </div>
+            </div>
+            <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={() => setMobileOpen(false)}>
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          <nav className="flex-1 space-y-1 p-3">
+            {navItems
+              .filter((item) => {
+                if ('minRole' in item && item.minRole && userLevel < item.minRole) return false;
+                if ('requiredPermission' in item && item.requiredPermission) {
+                  return Array.isArray(user.permissions) && user.permissions.includes(item.requiredPermission);
+                }
+                return true;
+              })
+              .map(({ href, label, icon: Icon }) => {
+                const path = `/${domain}/${href}`;
+                const active = pathname === path || pathname.startsWith(`${path}/`);
+                return (
+                  <Link
+                    key={href}
+                    href={path}
+                    className={clsx(
+                      'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition',
+                      active ? 'text-white' : 'text-slate-600 hover:bg-slate-100'
+                    )}
+                    style={active ? { backgroundColor: primaryColor } : undefined}
+                    onClick={() => setMobileOpen(false)}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {label}
+                  </Link>
+                );
+              })}
+          </nav>
+
+          <div className="border-t border-slate-200 p-3">
+            <button onClick={handleLogout} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-red-600 transition hover:bg-red-50">
+              <LogOut className="h-4 w-4" /> Logout
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="flex-1 overflow-auto">
+        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 px-4 py-3 shadow-sm backdrop-blur sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden" onClick={() => setMobileOpen(true)}>
+                <Menu className="h-5 w-5" />
+              </button>
+              <div>
+                <h1 className="text-lg font-semibold text-slate-900">Welcome, {user.firstName}</h1>
+                {user.internId && <p className="text-sm text-slate-500">{user.internId}</p>}
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <button className="rounded-full border border-slate-200 p-2 text-slate-500 hover:bg-slate-100">
+                <Bell className="h-5 w-5" />
+              </button>
+              <div className="flex h-9 w-9 items-center justify-center rounded-full text-sm font-semibold text-white" style={{ backgroundColor: primaryColor }}>
+                {user.firstName[0]}{user.lastName[0]}
+              </div>
+            </div>
+          </div>
+        </header>
+        <div className="p-4 sm:p-6 lg:p-8">{children}</div>
+      </main>
+    </div>
+  );
+}
+
+export function StatCard({ title, value, subtitle, color }: { title: string; value: string | number; subtitle?: string; color?: string }) {
+  return (
+    <div className="card">
+      <p className="text-sm font-medium text-slate-500">{title}</p>
+      <p className="mt-2 text-3xl font-bold" style={{ color: color || '#0f172a' }}>{value}</p>
+      {subtitle && <p className="mt-1 text-xs text-slate-400">{subtitle}</p>}
+    </div>
+  );
+}
