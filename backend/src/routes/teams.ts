@@ -2,9 +2,18 @@ import { Router, Request, Response } from 'express';
 import Joi from 'joi';
 import { query, queryOne, tenantTable } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
-import { requireMinRole, requireSameTenant } from '../middleware/rbac';
+import { requireSameTenant } from '../middleware/rbac';
 
 const router = Router({ mergeParams: true });
+
+function canManageTeams(req: Request): boolean {
+  if (!req.user) return false;
+  const role = req.user.role?.toUpperCase();
+  if (role === 'SUPER_ADMIN' || role === 'DIRECTOR' || role === 'PRIMARY_ADMIN') {
+    return true;
+  }
+  return Array.isArray(req.user.permissions) && req.user.permissions.includes('MANAGE_TEAMS');
+}
 
 const teamSchema = Joi.object({
   name: Joi.string().required(),
@@ -15,7 +24,7 @@ const teamSchema = Joi.object({
 
 router.use('/:domain/teams', authenticate, resolveTenant, requireSameTenant);
 
-router.get('/:domain/teams', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+router.get('/:domain/teams', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     const teams = await query(
@@ -32,8 +41,13 @@ router.get('/:domain/teams', requireMinRole('TEAM_LEAD'), async (req: Request, r
   }
 });
 
-router.post('/:domain/teams', requireMinRole('PRIMARY_ADMIN'), async (req: Request, res: Response) => {
+router.post('/:domain/teams', async (req: Request, res: Response) => {
   try {
+    if (!canManageTeams(req)) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+
     const { error, value } = teamSchema.validate(req.body);
     if (error) {
       res.status(400).json({ error: error.details[0].message });

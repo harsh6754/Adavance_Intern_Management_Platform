@@ -2,10 +2,19 @@ import { Router, Request, Response } from 'express';
 import Joi from 'joi';
 import { query, queryOne, tenantTable } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
-import { requireMinRole, requireSameTenant } from '../middleware/rbac';
+import { requireSameTenant } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
 
 const router = Router({ mergeParams: true });
+
+function canManageDepartments(req: Request): boolean {
+  if (!req.user) return false;
+  const role = req.user.role?.toUpperCase();
+  if (role === 'SUPER_ADMIN' || role === 'DIRECTOR' || role === 'PRIMARY_ADMIN') {
+    return true;
+  }
+  return Array.isArray(req.user.permissions) && req.user.permissions.includes('MANAGE_DEPARTMENTS');
+}
 
 const deptSchema = Joi.object({
   name: Joi.string().required(),
@@ -15,7 +24,7 @@ const deptSchema = Joi.object({
 
 router.use('/:domain/departments', authenticate, resolveTenant, requireSameTenant);
 
-router.get('/:domain/departments', requireMinRole('MANAGER'), async (req: Request, res: Response) => {
+router.get('/:domain/departments', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     const departments = await query(
@@ -31,8 +40,13 @@ router.get('/:domain/departments', requireMinRole('MANAGER'), async (req: Reques
   }
 });
 
-router.post('/:domain/departments', requireMinRole('DIRECTOR'), async (req: Request, res: Response) => {
+router.post('/:domain/departments', async (req: Request, res: Response) => {
   try {
+    if (!canManageDepartments(req)) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+
     const { error, value } = deptSchema.validate(req.body);
     if (error) {
       res.status(400).json({ error: error.details[0].message });
@@ -60,8 +74,13 @@ router.post('/:domain/departments', requireMinRole('DIRECTOR'), async (req: Requ
   }
 });
 
-router.put('/:domain/departments/:id', requireMinRole('DIRECTOR'), async (req: Request, res: Response) => {
+router.put('/:domain/departments/:id', async (req: Request, res: Response) => {
   try {
+    if (!canManageDepartments(req)) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+
     const schema = req.tenantSchema!;
     const dept = await queryOne(
       `UPDATE ${tenantTable(schema, 'departments')}

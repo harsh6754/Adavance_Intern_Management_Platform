@@ -15,7 +15,7 @@ type NavItem = {
   label: string;
   icon: typeof LayoutDashboard;
   minRole?: number;
-  requiredPermission?: string;
+  requiredPermission?: string | string[];
 };
 
 const tenantNavItems: NavItem[] = [
@@ -26,6 +26,7 @@ const tenantNavItems: NavItem[] = [
   { href: 'analytics', label: 'Analytics', icon: BarChart3, minRole: 3 },
   { href: 'certificates', label: 'Certificates', icon: Award, minRole: 1 },
   { href: 'employees', label: 'Employees', icon: Users, minRole: 3 },
+  { href: 'departments-teams', label: 'Departments & Teams', icon: Building2, minRole: 1, requiredPermission: ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'] },
   { href: 'online-sessions', label: 'Online Sessions', icon: Video, minRole: 1, requiredPermission: 'CONDUCT_ONLINE_SESSION' },
   { href: 'settings', label: 'Settings', icon: Settings, minRole: 6 },
   { href: 'super-admin', label: 'Super Admin', icon: ShieldCheck, minRole: 7 },
@@ -110,7 +111,9 @@ export function DashboardLayout({ domain, children }: { domain: string; children
               .filter((item) => {
                 if ('minRole' in item && item.minRole && userLevel < item.minRole) return false;
                 if ('requiredPermission' in item && item.requiredPermission) {
-                  return Array.isArray(user.permissions) && user.permissions.includes(item.requiredPermission);
+                  const requiredPermissions = Array.isArray(item.requiredPermission) ? item.requiredPermission : [item.requiredPermission];
+                  const hasRequiredPermission = Array.isArray(user.permissions) && user.permissions.some((permission) => requiredPermissions.includes(permission));
+                  return hasRequiredPermission || userLevel >= ROLE_LEVEL.SUPER_ADMIN;
                 }
                 return true;
               })

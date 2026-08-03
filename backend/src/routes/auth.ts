@@ -17,6 +17,8 @@ const adminLoginSchema = Joi.object({
   password: Joi.string().required(),
 });
 
+const defaultCompanyAdminPermissions = ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'];
+
 router.get('/companies', async (_req: Request, res: Response) => {
   try {
     const companies = await query<Pick<Company, 'id' | 'name' | 'domain' | 'company_code' | 'logo_url' | 'status'>>(
@@ -170,6 +172,19 @@ router.post('/login', async (req: Request, res: Response) => {
 
     const normalizedRole = String(user.role).toUpperCase() as JwtPayload['role'];
     const schema = company.schema_name;
+
+    if (normalizedRole === 'SUPER_ADMIN') {
+      const currentPermissions = Array.isArray(user.permissions) ? user.permissions : [];
+      const missingPermissions = defaultCompanyAdminPermissions.filter((permission) => !currentPermissions.includes(permission));
+      if (missingPermissions.length) {
+        const mergedPermissions = [...currentPermissions, ...missingPermissions];
+        await query(
+          `UPDATE ${tenantTable(schema, 'users')} SET permissions = $1 WHERE id = $2`,
+          [JSON.stringify(mergedPermissions), user.id as string]
+        );
+        user.permissions = mergedPermissions;
+      }
+    }
 
     const payload: JwtPayload = {
       userId: user.id as string,

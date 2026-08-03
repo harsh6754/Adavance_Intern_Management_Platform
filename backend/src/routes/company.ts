@@ -29,6 +29,8 @@ const registerSchema = Joi.object({
   adminLastName: Joi.string().required(),
 });
 
+const defaultCompanyAdminPermissions = ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'];
+
 const setupSchema = Joi.object({
   departments: Joi.array().items(
     Joi.object({ name: Joi.string().required(), description: Joi.string().allow('', null) })
@@ -93,14 +95,15 @@ router.post('/register', async (req: Request, res: Response) => {
       ]);
 
       const userResult = await client.query(
-        `INSERT INTO "${schemaName}".users (email, password_hash, first_name, last_name, role, employee_id)
-         VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', $5) RETURNING *`,
+        `INSERT INTO "${schemaName}".users (email, password_hash, first_name, last_name, role, employee_id, permissions)
+         VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', $5, $6) RETURNING *`,
         [
           value.email,
           passwordHash,
           value.adminFirstName,
           value.adminLastName,
           `${companyCode}-EMP-00001`,
+          JSON.stringify(defaultCompanyAdminPermissions),
         ]
       );
       const adminUser = userResult.rows[0];

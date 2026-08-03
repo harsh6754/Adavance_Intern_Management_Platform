@@ -4,6 +4,8 @@ import { query, queryOne, tenantTable } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireMinRole, requireSameTenant } from '../middleware/rbac';
 import { createNotification } from '../services/audit';
+import { JwtPayload } from '../types';
+import { getVisibleInternUserIds } from '../utils/hierarchy';
 
 const router = Router({ mergeParams: true });
 
@@ -54,9 +56,22 @@ function validateAttachmentPayload(attachment: AttachmentPayload): string | null
   return null;
 }
 
-async function ensureTaskAccess(schema: string, taskId: string, userId: string, role: string): Promise<boolean> {
-  const task = await queryOne<{ id: string; assigned_by?: string }>(
-    `SELECT id, assigned_by FROM ${tenantTable(schema, 'tasks')} WHERE id = $1`,
+async function getVisibleInternIdsForUser(schema: string, user: JwtPayload): Promise<string[]> {
+  const role = (user.role || '').toUpperCase();
+  if (role === 'INTERN') {
+    return [user.userId];
+  }
+
+  return getVisibleInternUserIds(schema, user);
+}
+
+async function taskMatchesUserScope(schema: string, taskId: string, visibleInternIds: string[]): Promise<boolean> {
+  if (!visibleInternIds.length) {
+    return false;
+  }
+
+  const task = await queryOne<{ assigned_to?: string | null; team_id?: string | null }>(
+    `SELECT assigned_to, team_id FROM ${tenantTable(schema, 'tasks')} WHERE id = $1`,
     [taskId]
   );
 
@@ -64,15 +79,42 @@ async function ensureTaskAccess(schema: string, taskId: string, userId: string, 
     return false;
   }
 
-  if (role === 'INTERN') {
-    const assignee = await queryOne(
-      `SELECT 1 FROM ${tenantTable(schema, 'tasks_assignees')} WHERE task_id = $1 AND user_id = $2`,
-      [taskId, userId]
-    );
-    return Boolean(assignee);
+  const directAssignees = await query<{ user_id: string }>(
+    `SELECT user_id FROM ${tenantTable(schema, 'tasks_assignees')} WHERE task_id = $1`,
+    [taskId]
+  );
+
+  if (directAssignees.some((entry) => visibleInternIds.includes(entry.user_id))) {
+    return true;
   }
 
-  return true;
+  if (task.assigned_to && visibleInternIds.includes(task.assigned_to)) {
+    return true;
+  }
+
+  if (task.team_id) {
+    const matchingIntern = await queryOne(
+      `SELECT 1 FROM ${tenantTable(schema, 'interns')} WHERE team_id = $1 AND user_id = ANY($2) LIMIT 1`,
+      [task.team_id, visibleInternIds]
+    );
+    return Boolean(matchingIntern);
+  }
+
+  return false;
+}
+
+async function ensureTaskAccess(schema: string, taskId: string, user: JwtPayload): Promise<boolean> {
+  const task = await queryOne<{ id: string }>(
+    `SELECT id FROM ${tenantTable(schema, 'tasks')} WHERE id = $1`,
+    [taskId]
+  );
+
+  if (!task) {
+    return false;
+  }
+
+  const visibleInternIds = await getVisibleInternIdsForUser(schema, user);
+  return taskMatchesUserScope(schema, taskId, visibleInternIds);
 }
 
 async function persistTaskAttachments(schema: string, taskId: string, userId: string, attachments: AttachmentPayload[]): Promise<void> {
@@ -138,29 +180,51 @@ router.get('/:domain/tasks', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     const isIntern = req.user!.role === 'INTERN';
+    const visibleInternIds = await getVisibleInternIdsForUser(schema, req.user! as JwtPayload);
 
-    let tasks;
+    let tasks: Array<Record<string, unknown>>;
     try {
       if (isIntern) {
         tasks = await query(
           `SELECT t.*, array_agg(json_build_object('id', u.id, 'firstName', u.first_name, 'lastName', u.last_name)) FILTER (WHERE u.id IS NOT NULL) AS assignees
            FROM ${tenantTable(schema, 'tasks')} t
-           JOIN ${tenantTable(schema, 'tasks_assignees')} ta ON ta.task_id = t.id
-           JOIN ${tenantTable(schema, 'users')} u ON ta.user_id = u.id
-           WHERE ta.user_id = $1
+           LEFT JOIN ${tenantTable(schema, 'tasks_assignees')} ta ON ta.task_id = t.id
+           LEFT JOIN ${tenantTable(schema, 'users')} u ON ta.user_id = u.id
+           WHERE t.id IN (
+             SELECT task_id FROM ${tenantTable(schema, 'tasks_assignees')} WHERE user_id = $1
+           )
+           OR t.assigned_to = $1
+           OR EXISTS (
+             SELECT 1 FROM ${tenantTable(schema, 'interns')} i
+             WHERE i.team_id = t.team_id AND i.user_id = $1
+           )
            GROUP BY t.id
            ORDER BY t.due_date ASC NULLS LAST`,
           [req.user!.userId]
         );
       } else {
-        tasks = await query(
-          `SELECT t.*, array_agg(json_build_object('id', u.id, 'firstName', u.first_name, 'lastName', u.last_name)) FILTER (WHERE u.id IS NOT NULL) AS assignees
-           FROM ${tenantTable(schema, 'tasks')} t
-           LEFT JOIN ${tenantTable(schema, 'tasks_assignees')} ta ON ta.task_id = t.id
-           LEFT JOIN ${tenantTable(schema, 'users')} u ON ta.user_id = u.id
-           GROUP BY t.id
-           ORDER BY t.created_at DESC`
-        );
+        if (!visibleInternIds.length) {
+          tasks = [];
+        } else {
+          tasks = await query(
+            `SELECT t.*, array_agg(json_build_object('id', u.id, 'firstName', u.first_name, 'lastName', u.last_name)) FILTER (WHERE u.id IS NOT NULL) AS assignees
+             FROM ${tenantTable(schema, 'tasks')} t
+             LEFT JOIN ${tenantTable(schema, 'tasks_assignees')} ta ON ta.task_id = t.id
+             LEFT JOIN ${tenantTable(schema, 'users')} u ON ta.user_id = u.id
+             WHERE EXISTS (
+               SELECT 1 FROM ${tenantTable(schema, 'tasks_assignees')} ta2
+               WHERE ta2.task_id = t.id AND ta2.user_id = ANY($1)
+             )
+             OR EXISTS (
+               SELECT 1 FROM ${tenantTable(schema, 'interns')} i
+               WHERE i.team_id = t.team_id AND i.user_id = ANY($1)
+             )
+             OR t.assigned_to = ANY($1)
+             GROUP BY t.id
+             ORDER BY t.created_at DESC`,
+            [visibleInternIds]
+          );
+        }
       }
     } catch (err) {
       const msg = (err as Error).message || '';
@@ -171,16 +235,25 @@ router.get('/:domain/tasks', async (req: Request, res: Response) => {
             `SELECT t.*, u.first_name || ' ' || u.last_name AS assignee_name
              FROM ${tenantTable(schema, 'tasks')} t
              LEFT JOIN ${tenantTable(schema, 'users')} u ON t.assigned_to = u.id
-             WHERE t.assigned_to = $1 ORDER BY t.due_date ASC NULLS LAST`,
+             WHERE t.assigned_to = $1 OR EXISTS (
+               SELECT 1 FROM ${tenantTable(schema, 'interns')} i
+               WHERE i.team_id = t.team_id AND i.user_id = $1
+             ) ORDER BY t.due_date ASC NULLS LAST`,
             [req.user!.userId]
           );
         } else {
-          tasks = await query(
-            `SELECT t.*, u.first_name || ' ' || u.last_name AS assignee_name
-             FROM ${tenantTable(schema, 'tasks')} t
-             LEFT JOIN ${tenantTable(schema, 'users')} u ON t.assigned_to = u.id
-             ORDER BY t.created_at DESC`
-          );
+          tasks = visibleInternIds.length
+            ? await query(
+                `SELECT t.*, u.first_name || ' ' || u.last_name AS assignee_name
+                 FROM ${tenantTable(schema, 'tasks')} t
+                 LEFT JOIN ${tenantTable(schema, 'users')} u ON t.assigned_to = u.id
+                 WHERE t.assigned_to = ANY($1) OR EXISTS (
+                   SELECT 1 FROM ${tenantTable(schema, 'interns')} i
+                   WHERE i.team_id = t.team_id AND i.user_id = ANY($1)
+                 ) ORDER BY t.created_at DESC`,
+                [visibleInternIds]
+              )
+            : [];
         }
       } else {
         throw err;
@@ -251,22 +324,46 @@ router.post('/:domain/tasks', requireMinRole('TEAM_LEAD'), async (req: Request, 
       }
     }
 
-    const task = await queryOne(
-      `INSERT INTO ${tenantTable(schema, 'tasks')}
-       (title, description, instructions, assigned_to, assigned_by, team_id, priority, start_date, due_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [
-        value.title,
-        value.description,
-        value.instructions || null,
-        resolvedAssignees[0] || null,
-        req.user!.userId,
-        value.teamId,
-        value.priority,
-        value.startDate || null,
-        value.dueDate || null,
-      ]
-    );
+    let task;
+    try {
+      task = await queryOne(
+        `INSERT INTO ${tenantTable(schema, 'tasks')}
+         (title, description, instructions, assigned_to, assigned_by, team_id, priority, start_date, due_date)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [
+          value.title,
+          value.description,
+          value.instructions || null,
+          resolvedAssignees[0] || null,
+          req.user!.userId,
+          value.teamId,
+          value.priority,
+          value.startDate || null,
+          value.dueDate || null,
+        ]
+      );
+    } catch (err) {
+      const msg = (err as Error).message || '';
+      if (msg.includes('instructions') && msg.includes('column')) {
+        task = await queryOne(
+          `INSERT INTO ${tenantTable(schema, 'tasks')}
+           (title, description, assigned_to, assigned_by, team_id, priority, start_date, due_date)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          [
+            value.title,
+            value.description,
+            resolvedAssignees[0] || null,
+            req.user!.userId,
+            value.teamId,
+            value.priority,
+            value.startDate || null,
+            value.dueDate || null,
+          ]
+        );
+      } else {
+        throw err;
+      }
+    }
 
     if (!task) {
       res.status(500).json({ error: 'Failed to create task record' });
@@ -309,7 +406,7 @@ router.post('/:domain/tasks', requireMinRole('TEAM_LEAD'), async (req: Request, 
 router.get('/:domain/tasks/:id/attachments', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
-    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user!.userId, req.user!.role);
+    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
     if (!hasAccess) {
       res.status(404).json({ error: 'Task not found or not accessible' });
       return;
@@ -330,6 +427,12 @@ router.get('/:domain/tasks/:id/attachments', async (req: Request, res: Response)
 router.post('/:domain/tasks/:id/attachments', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
+    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
+    if (!hasAccess) {
+      res.status(404).json({ error: 'Task not found or not accessible' });
+      return;
+    }
+
     const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
     if (attachments.length === 0) {
       res.status(400).json({ error: 'No attachments provided.' });
@@ -374,7 +477,7 @@ router.delete('/:domain/tasks/:id/attachments/:attachmentId', requireMinRole('TE
 router.get('/:domain/tasks/:id/attachments/:attachmentId/file', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
-    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user!.userId, req.user!.role);
+    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
     if (!hasAccess) {
       res.status(404).json({ error: 'Task not found or not accessible' });
       return;
@@ -400,11 +503,8 @@ router.get('/:domain/tasks/:id/attachments/:attachmentId/file', async (req: Requ
 router.patch('/:domain/tasks/:id/submit', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
-    const assigneeCheck = await queryOne(
-      `SELECT 1 FROM ${tenantTable(schema, 'tasks_assignees')} WHERE task_id = $1 AND user_id = $2`,
-      [req.params.id, req.user!.userId]
-    );
-    if (!assigneeCheck) {
+    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
+    if (!hasAccess) {
       res.status(404).json({ error: 'Task not found or not assigned to you' });
       return;
     }
@@ -428,6 +528,12 @@ router.patch('/:domain/tasks/:id/submit', async (req: Request, res: Response) =>
 router.patch('/:domain/tasks/:id/status', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
+    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
+    if (!hasAccess) {
+      res.status(404).json({ error: 'Task not found or not accessible' });
+      return;
+    }
+
     const task = await queryOne(
       `UPDATE ${tenantTable(schema, 'tasks')}
        SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
