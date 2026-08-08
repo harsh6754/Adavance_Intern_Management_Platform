@@ -24,6 +24,47 @@ CREATE TABLE IF NOT EXISTS companies (
 CREATE INDEX IF NOT EXISTS idx_companies_domain ON companies(domain);
 CREATE INDEX IF NOT EXISTS idx_companies_code ON companies(company_code);
 
+CREATE TABLE IF NOT EXISTS company_documents (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    company_id UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    document_type VARCHAR(100) NOT NULL,
+    document_name VARCHAR(255) NOT NULL,
+    is_required BOOLEAN DEFAULT true,
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+    current_version INTEGER NOT NULL DEFAULT 0,
+    latest_file_name VARCHAR(255),
+    latest_file_url TEXT,
+    latest_mime_type VARCHAR(255),
+    submitted_by VARCHAR(255),
+    submitted_at TIMESTAMPTZ,
+    reviewed_by UUID,
+    reviewed_at TIMESTAMPTZ,
+    review_notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(company_id, document_type)
+);
+
+CREATE TABLE IF NOT EXISTS company_document_versions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    company_document_id UUID NOT NULL REFERENCES company_documents(id) ON DELETE CASCADE,
+    version_number INTEGER NOT NULL,
+    file_name VARCHAR(255),
+    file_url TEXT NOT NULL,
+    mime_type VARCHAR(255),
+    submitted_by VARCHAR(255),
+    submitted_at TIMESTAMPTZ DEFAULT NOW(),
+    reviewed_by UUID,
+    reviewed_at TIMESTAMPTZ,
+    review_status VARCHAR(30) DEFAULT 'PENDING',
+    review_notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(company_document_id, version_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_company_documents_company_id ON company_documents(company_id);
+CREATE INDEX IF NOT EXISTS idx_company_document_versions_document_id ON company_document_versions(company_document_id);
+
 CREATE TABLE IF NOT EXISTS landing_page_content (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     section_key VARCHAR(100) NOT NULL UNIQUE,
@@ -157,11 +198,54 @@ BEGIN
         CREATE TABLE IF NOT EXISTS %I.tasks_assignees (
             task_id UUID NOT NULL,
             user_id UUID NOT NULL,
+            assigned_by UUID,
             assigned_at TIMESTAMPTZ DEFAULT NOW(),
+            started_at TIMESTAMPTZ,
+            submitted_at TIMESTAMPTZ,
+            completed_at TIMESTAMPTZ,
+            status VARCHAR(50) DEFAULT ''ASSIGNED'' CHECK (status IN (''ASSIGNED'', ''NOT_STARTED'', ''IN_PROGRESS'', ''SUBMITTED'', ''UNDER_REVIEW'', ''COMPLETED'', ''CHANGES_REQUIRED'', ''RESUBMITTED'', ''CANCELLED'')),
+            completion_status VARCHAR(30) DEFAULT ''NOT_COMPLETED'' CHECK (completion_status IN (''ON_TIME'', ''LATE'', ''NOT_COMPLETED'')),
+            review_status VARCHAR(30) DEFAULT ''PENDING'' CHECK (review_status IN (''PENDING'', ''APPROVED'', ''REJECTED'', ''CHANGES_REQUIRED'')),
+            submission_notes TEXT,
+            review_feedback TEXT,
+            reviewed_by UUID,
+            reviewed_at TIMESTAMPTZ,
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
             PRIMARY KEY (task_id, user_id)
         )', p_schema_name);
 
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I_tasks_assignees_user_idx ON %I.tasks_assignees (user_id)', p_schema_name, p_schema_name);
+
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I.task_submissions (
+            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+            task_id UUID NOT NULL,
+            user_id UUID NOT NULL,
+            task_assignment_key VARCHAR(100),
+            status VARCHAR(30) DEFAULT ''SUBMITTED'' CHECK (status IN (''SUBMITTED'', ''UNDER_REVIEW'', ''APPROVED'', ''REJECTED'', ''CHANGES_REQUIRED'')),
+            comments TEXT,
+            reviewed_by UUID,
+            reviewed_at TIMESTAMPTZ,
+            feedback TEXT,
+            completion_status VARCHAR(30) DEFAULT ''NOT_COMPLETED'' CHECK (completion_status IN (''ON_TIME'', ''LATE'', ''NOT_COMPLETED'')),
+            submitted_at TIMESTAMPTZ DEFAULT NOW(),
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )', p_schema_name);
+
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I_task_submissions_task_user_idx ON %I.task_submissions (task_id, user_id)', p_schema_name, p_schema_name);
+
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I.submission_attachments (
+            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+            submission_id UUID NOT NULL,
+            user_id UUID NOT NULL,
+            file_name VARCHAR(255) NOT NULL,
+            mime_type VARCHAR(255) NOT NULL,
+            file_size_bytes INTEGER NOT NULL,
+            file_type VARCHAR(20) DEFAULT ''DOCUMENT'' CHECK (file_type IN (''DOCUMENT'', ''VIDEO'')),
+            file_data BYTEA NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )', p_schema_name);
 
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS %I.task_attachments (
@@ -206,12 +290,50 @@ BEGIN
             reason TEXT,
             comments TEXT,
             attachment_url TEXT,
-            status VARCHAR(50) DEFAULT ''PENDING'' CHECK (status IN (''PENDING'', ''APPROVED'', ''REJECTED'')),
+            total_days NUMERIC(6,2) DEFAULT 0,
+            status VARCHAR(50) DEFAULT ''PENDING'' CHECK (status IN (''PENDING'', ''APPROVED'', ''REJECTED'', ''CANCELLED'')),
             reviewed_by UUID,
             decision_reason TEXT,
             created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW()
         )', p_schema_name);
+
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I.leave_types (
+            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+            code VARCHAR(50) NOT NULL UNIQUE,
+            name VARCHAR(100) NOT NULL,
+            description TEXT,
+            default_allocation_days NUMERIC(6,2) DEFAULT 0,
+            is_enabled BOOLEAN DEFAULT true,
+            requires_attachment BOOLEAN DEFAULT false,
+            allow_half_day BOOLEAN DEFAULT false,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )', p_schema_name);
+
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I.leave_balances (
+            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+            user_id UUID NOT NULL,
+            leave_type_id UUID NOT NULL,
+            allocated_days NUMERIC(6,2) DEFAULT 0,
+            approved_days NUMERIC(6,2) DEFAULT 0,
+            pending_days NUMERIC(6,2) DEFAULT 0,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            UNIQUE(user_id, leave_type_id)
+        )', p_schema_name);
+
+    EXECUTE format('
+        INSERT INTO %I.leave_types (code, name, description, default_allocation_days, is_enabled)
+        VALUES
+            (''SICK'', ''Sick Leave'', ''Medical or illness-related leave'', 10, true),
+            (''CASUAL'', ''Casual Leave'', ''Personal or casual leave'', 5, true),
+            (''WFH'', ''Work From Home'', ''Remote work day allowance'', 10, true),
+            (''FLEXI'', ''Flexi Leave'', ''Flexible company-defined leave'', 5, true),
+            (''PAID'', ''Paid Leave'', ''Approved paid leave'', 12, true)
+        ON CONFLICT (code) DO NOTHING', p_schema_name);
 
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS %I.notifications (

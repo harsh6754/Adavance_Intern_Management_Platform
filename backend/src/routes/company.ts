@@ -1,7 +1,14 @@
 import { Router, Request, Response } from 'express';
 import Joi from 'joi';
 import jwt from 'jsonwebtoken';
-import { query, queryOne, withTransaction, tenantTable } from '../db';
+import {
+  query,
+  queryOne,
+  withTransaction,
+  tenantTable,
+  ensureTenantUserPermissions,
+  ensureCompanyVerificationTables,
+} from '../db';
 import { hashPassword } from '../utils/password';
 import { JwtPayload } from '../types';
 import {
@@ -27,9 +34,130 @@ const registerSchema = Joi.object({
   hrPhone: Joi.string().max(50).allow('', null),
   adminFirstName: Joi.string().required(),
   adminLastName: Joi.string().required(),
-});
+  legalName: Joi.string().max(255).allow('', null),
+  registrationNumber: Joi.string().max(100).allow('', null),
+  gstNumber: Joi.string().max(100).allow('', null),
+  phone: Joi.string().max(50).allow('', null),
+  address: Joi.string().max(500).allow('', null),
+  city: Joi.string().max(100).allow('', null),
+  state: Joi.string().max(100).allow('', null),
+  country: Joi.string().max(100).allow('', null),
+  postalCode: Joi.string().max(20).allow('', null),
+  website: Joi.string().uri().allow('', null),
+  companyDetails: Joi.object({
+    legalName: Joi.string().allow('', null),
+    registrationNumber: Joi.string().allow('', null),
+    gstNumber: Joi.string().allow('', null),
+    phone: Joi.string().allow('', null),
+    address: Joi.string().allow('', null),
+    city: Joi.string().allow('', null),
+    state: Joi.string().allow('', null),
+    country: Joi.string().allow('', null),
+    postalCode: Joi.string().allow('', null),
+    website: Joi.string().allow('', null),
+  }).unknown(true).default({}),
+  documents: Joi.object().unknown(true).default({}),
+  acknowledgements: Joi.object({
+    termsAccepted: Joi.boolean().default(false),
+    dataConfirmed: Joi.boolean().default(false),
+    onboardingApproved: Joi.boolean().default(false),
+  }).unknown(true).default({}),
+  digitalSignature: Joi.object({
+    fullName: Joi.string().allow('', null),
+    signedAt: Joi.string().allow('', null),
+  }).unknown(true).default({}),
+  signatureName: Joi.string().max(255).allow('', null),
+}).unknown(true);
 
 const defaultCompanyAdminPermissions = ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'];
+
+const defaultCompanyDocuments = [
+  { documentType: 'BUSINESS_REGISTRATION_CERTIFICATE', documentName: 'Business Registration Certificate', isRequired: true },
+  { documentType: 'GST_CERTIFICATE', documentName: 'GST Certificate', isRequired: true },
+  { documentType: 'PAN_CARD', documentName: 'PAN Card', isRequired: true },
+  { documentType: 'BANK_ACCOUNT_PROOF', documentName: 'Bank Account Proof', isRequired: true },
+  { documentType: 'AUTHORIZED_SIGNATORY_ID', documentName: 'Authorized Signatory ID', isRequired: true },
+  { documentType: 'ADDRESS_PROOF', documentName: 'Address Proof', isRequired: false },
+  { documentType: 'TRADE_LICENSE', documentName: 'Trade License', isRequired: false },
+];
+
+const registrationDocumentTypeMap: Record<string, string> = {
+  businessRegistrationCertificate: 'BUSINESS_REGISTRATION_CERTIFICATE',
+  gstCertificate: 'GST_CERTIFICATE',
+  panCard: 'PAN_CARD',
+  bankAccountProof: 'BANK_ACCOUNT_PROOF',
+  authorizedSignatoryId: 'AUTHORIZED_SIGNATORY_ID',
+  addressProof: 'ADDRESS_PROOF',
+  tradeLicense: 'TRADE_LICENSE',
+};
+
+async function seedCompanyVerificationDocuments(companyId: string, client: { query: (text: string, params?: unknown[]) => Promise<unknown> }) {
+  for (const item of defaultCompanyDocuments) {
+    await client.query(
+      `INSERT INTO company_documents (company_id, document_type, document_name, is_required, status)
+       VALUES ($1, $2, $3, $4, 'PENDING')
+       ON CONFLICT (company_id, document_type) DO NOTHING`,
+      [companyId, item.documentType, item.documentName, item.isRequired]
+    );
+  }
+}
+
+async function storeRegistrationDocumentSubmission(
+  companyId: string,
+  documentKey: string,
+  documentUrl: string,
+  submittedBy: string,
+  client: { query: (text: string, params?: unknown[]) => Promise<unknown> }
+) {
+  const trimmedUrl = String(documentUrl || '').trim();
+  if (!trimmedUrl) return;
+
+  const documentType = registrationDocumentTypeMap[documentKey] || documentKey.toUpperCase();
+  const fileName = defaultCompanyDocuments.find((item) => item.documentType === documentType)?.documentName || documentKey;
+  const mimeTypeMatch = trimmedUrl.match(/^data:([^;]+);/i);
+  const mimeType = mimeTypeMatch ? mimeTypeMatch[1] : 'application/octet-stream';
+
+  let document = await client.query(
+    'SELECT * FROM company_documents WHERE company_id = $1 AND document_type = $2',
+    [companyId, documentType]
+  );
+
+  if (!document.rows[0]) {
+    const created = await client.query(
+      `INSERT INTO company_documents (company_id, document_type, document_name, is_required, status, current_version)
+       VALUES ($1, $2, $3, false, 'SUBMITTED', 0)
+       RETURNING *`,
+      [companyId, documentType, fileName]
+    );
+    document = created;
+  }
+
+  const currentDocument = document.rows[0];
+  const nextVersion = Number(currentDocument.current_version || 0) + 1;
+
+  await client.query(
+    `INSERT INTO company_document_versions (company_document_id, version_number, file_name, file_url, mime_type, submitted_by, submitted_at, review_status)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'PENDING')`,
+    [currentDocument.id, nextVersion, fileName, trimmedUrl, mimeType, submittedBy || 'company-admin']
+  );
+
+  await client.query(
+    `UPDATE company_documents
+     SET status = 'SUBMITTED',
+         current_version = $1,
+         latest_file_name = $2,
+         latest_file_url = $3,
+         latest_mime_type = $4,
+         submitted_by = $5,
+         submitted_at = NOW(),
+         reviewed_by = NULL,
+         reviewed_at = NULL,
+         review_notes = NULL,
+         updated_at = NOW()
+     WHERE id = $6`,
+    [nextVersion, fileName, trimmedUrl, mimeType, submittedBy || 'company-admin', currentDocument.id]
+  );
+}
 
 const setupSchema = Joi.object({
   departments: Joi.array().items(
@@ -89,24 +217,57 @@ router.post('/register', async (req: Request, res: Response) => {
       );
       const newCompany = companyResult.rows[0];
 
+      await ensureCompanyVerificationTables();
+      await seedCompanyVerificationDocuments(newCompany.id, client);
+
       await client.query('SELECT create_tenant_schema($1, $2)', [
         schemaName,
         companyCode,
       ]);
+      await ensureTenantUserPermissions(schemaName, client);
 
-      const userResult = await client.query(
-        `INSERT INTO "${schemaName}".users (email, password_hash, first_name, last_name, role, employee_id, permissions)
-         VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', $5, $6) RETURNING *`,
-        [
-          value.email,
-          passwordHash,
-          value.adminFirstName,
-          value.adminLastName,
-          `${companyCode}-EMP-00001`,
-          JSON.stringify(defaultCompanyAdminPermissions),
-        ]
-      );
+      let userResult;
+      try {
+        userResult = await client.query(
+          `INSERT INTO "${schemaName}".users (email, password_hash, first_name, last_name, role, employee_id, permissions)
+           VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', $5, $6) RETURNING *`,
+          [
+            value.email,
+            passwordHash,
+            value.adminFirstName,
+            value.adminLastName,
+            `${companyCode}-EMP-00001`,
+            JSON.stringify(defaultCompanyAdminPermissions),
+          ]
+        );
+      } catch (insertError: unknown) {
+        const err = insertError as { code?: string; message?: string };
+        if (err.code === '42703' && /permissions/i.test(err.message || '')) {
+          await ensureTenantUserPermissions(schemaName, client);
+          userResult = await client.query(
+            `INSERT INTO "${schemaName}".users (email, password_hash, first_name, last_name, role, employee_id, permissions)
+             VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', $5, $6) RETURNING *`,
+            [
+              value.email,
+              passwordHash,
+              value.adminFirstName,
+              value.adminLastName,
+              `${companyCode}-EMP-00001`,
+              JSON.stringify(defaultCompanyAdminPermissions),
+            ]
+          );
+        } else {
+          throw insertError;
+        }
+      }
       const adminUser = userResult.rows[0];
+
+      const documentEntries = Object.entries(value.documents || {});
+      for (const [documentKey, documentValue] of documentEntries) {
+        const docUrl = String(documentValue || '').trim();
+        if (!docUrl) continue;
+        await storeRegistrationDocumentSubmission(newCompany.id, documentKey, docUrl, value.email, client);
+      }
 
       return { company: newCompany, adminUser };
     });
@@ -283,6 +444,249 @@ router.get('/:domain', async (req: Request, res: Response) => {
   }
 });
 
+router.get('/:domain/documents', authenticate, async (req: Request, res: Response) => {
+  try {
+    const company = await queryOne(
+      'SELECT id, name, domain, company_code, email, hr_name, hr_email, hr_phone, status, created_at, updated_at, schema_name FROM companies WHERE domain = $1',
+      [req.params.domain.toLowerCase()]
+    );
+
+    if (!company) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+
+    if (req.user?.role !== 'PLATFORM_ADMIN' && req.user?.companyId !== company.id) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    await ensureCompanyVerificationTables();
+
+    const documents = await query<{ 
+      id: string;
+      company_id: string;
+      document_type: string;
+      document_name: string;
+      is_required: boolean;
+      status: string;
+      current_version: number;
+      latest_file_name: string | null;
+      latest_file_url: string | null;
+      latest_mime_type: string | null;
+      submitted_by: string | null;
+      submitted_at: string | null;
+      reviewed_by: string | null;
+      reviewed_at: string | null;
+      review_notes: string | null;
+      created_at: string;
+      updated_at: string;
+    }>(
+      'SELECT * FROM company_documents WHERE company_id = $1 ORDER BY document_name ASC',
+      [company.id]
+    );
+
+    const withVersions = await Promise.all(
+      documents.map(async (document) => {
+        const versions = await query<{ 
+          id: string;
+          company_document_id: string;
+          version_number: number;
+          file_name: string | null;
+          file_url: string;
+          mime_type: string | null;
+          submitted_by: string | null;
+          submitted_at: string;
+          reviewed_by: string | null;
+          reviewed_at: string | null;
+          review_status: string;
+          review_notes: string | null;
+          created_at: string;
+        }>(
+          'SELECT * FROM company_document_versions WHERE company_document_id = $1 ORDER BY version_number DESC',
+          [document.id]
+        );
+
+        return {
+          ...document,
+          versions,
+          isRequired: Boolean(document.is_required),
+          currentVersion: Number(document.current_version || 0),
+        };
+      })
+    );
+
+    const requiredDocs = withVersions.filter((doc) => doc.isRequired);
+    const verifiedRequiredDocs = requiredDocs.filter((doc) => doc.status === 'VERIFIED');
+
+    res.json({
+      company: {
+        id: company.id,
+        name: company.name,
+        domain: company.domain,
+        companyCode: company.company_code,
+        status: company.status,
+      },
+      documents: withVersions,
+      summary: {
+        totalDocuments: withVersions.length,
+        requiredDocuments: requiredDocs.length,
+        verifiedRequiredDocuments: verifiedRequiredDocs.length,
+        canApprove: requiredDocs.length > 0 && verifiedRequiredDocs.length === requiredDocs.length,
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load company verification documents' });
+  }
+});
+
+router.post('/:domain/documents', authenticate, async (req: Request, res: Response) => {
+  try {
+    const company = await queryOne(
+      'SELECT * FROM companies WHERE domain = $1',
+      [req.params.domain.toLowerCase()]
+    );
+
+    if (!company) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+
+    if (req.user?.role !== 'PLATFORM_ADMIN' && req.user?.companyId !== company.id) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    const documentType = String(req.body?.documentType || '').toUpperCase();
+    const fileUrl = String(req.body?.fileUrl || '').trim();
+    const fileName = String(req.body?.fileName || 'Document').trim();
+    const mimeType = String(req.body?.mimeType || 'application/pdf');
+
+    if (!documentType || !fileUrl) {
+      res.status(400).json({ error: 'Document type and file URL are required' });
+      return;
+    }
+
+    await ensureCompanyVerificationTables();
+
+    const result = await withTransaction(async (client) => {
+      let document = await queryOne<{ id: string; current_version: number; document_name: string; status: string; is_required: boolean }>(
+        'SELECT * FROM company_documents WHERE company_id = $1 AND document_type = $2',
+        [company.id, documentType]
+      );
+
+      if (!document) {
+        const created = await client.query(
+          `INSERT INTO company_documents (company_id, document_type, document_name, is_required, status, current_version)
+           VALUES ($1, $2, $3, $4, 'SUBMITTED', 0)
+           RETURNING *`,
+          [company.id, documentType, documentType.replace(/_/g, ' '), false]
+        );
+        document = created.rows[0];
+      }
+
+      if (!document) {
+        throw new Error('Failed to create or load company document record');
+      }
+
+      const nextVersion = Number(document.current_version || 0) + 1;
+
+      await client.query(
+        `INSERT INTO company_document_versions (company_document_id, version_number, file_name, file_url, mime_type, submitted_by, submitted_at, review_status)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'PENDING')`,
+        [document.id, nextVersion, fileName || 'Document', fileUrl, mimeType, req.user?.email || 'company-admin']
+      );
+
+      const updated = await client.query(
+        `UPDATE company_documents
+         SET status = 'SUBMITTED',
+             current_version = $1,
+             latest_file_name = $2,
+             latest_file_url = $3,
+             latest_mime_type = $4,
+             submitted_by = $5,
+             submitted_at = NOW(),
+             reviewed_by = NULL,
+             reviewed_at = NULL,
+             review_notes = NULL,
+             updated_at = NOW()
+         WHERE id = $6
+         RETURNING *`,
+        [nextVersion, fileName || 'Document', fileUrl, mimeType, req.user?.email || 'company-admin', document.id]
+      );
+
+      return updated.rows[0];
+    });
+
+    res.json({ message: 'Document submitted for review', document: result });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to submit company document' });
+  }
+});
+
+router.patch('/:domain/documents/:documentId/status', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const company = await queryOne(
+      'SELECT id, domain, status FROM companies WHERE domain = $1',
+      [req.params.domain.toLowerCase()]
+    );
+
+    if (!company) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+
+    const document = await queryOne(
+      'SELECT * FROM company_documents WHERE id = $1 AND company_id = $2',
+      [req.params.documentId, company.id]
+    );
+
+    if (!document) {
+      res.status(404).json({ error: 'Document not found' });
+      return;
+    }
+
+    const allowedStatuses = ['UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'REUPLOAD_REQUESTED'];
+    const status = String(req.body?.status || '').toUpperCase();
+
+    if (!allowedStatuses.includes(status)) {
+      res.status(400).json({ error: 'Invalid document status' });
+      return;
+    }
+
+    const reviewNotes = String(req.body?.reviewNotes || '');
+
+    await query(
+      `UPDATE company_documents
+       SET status = $1,
+           reviewed_by = $2,
+           reviewed_at = NOW(),
+           review_notes = $3,
+           updated_at = NOW()
+       WHERE id = $4`,
+      [status, req.user!.userId, reviewNotes || null, document.id]
+    );
+
+    await query(
+      `UPDATE company_document_versions
+       SET review_status = $1,
+           review_notes = $2,
+           reviewed_by = $3,
+           reviewed_at = NOW()
+       WHERE company_document_id = $4
+         AND version_number = $5`,
+      [status, reviewNotes || null, req.user!.userId, document.id, Number(document.current_version || 0)]
+    );
+
+    res.json({ message: 'Document review updated', document: { id: document.id, status } });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update document status' });
+  }
+});
+
 router.patch(
   '/:domain/status',
   authenticate,
@@ -305,6 +709,22 @@ router.patch(
       if (!company) {
         res.status(404).json({ error: 'Company not found' });
         return;
+      }
+
+      if (status === 'ACTIVE') {
+        const missingMandatoryDocuments = await query<{ document_name: string }>(
+          `SELECT document_name FROM company_documents
+           WHERE company_id = $1 AND is_required = true AND status != 'VERIFIED'`,
+          [company.id]
+        );
+
+        if (missingMandatoryDocuments.length > 0) {
+          res.status(400).json({
+            error: 'All required company documents must be verified before activating the company.',
+            missingDocuments: missingMandatoryDocuments.map((doc) => doc.document_name),
+          });
+          return;
+        }
       }
 
       await query('UPDATE companies SET status = $1, updated_at = NOW() WHERE id = $2', [status, company.id]);

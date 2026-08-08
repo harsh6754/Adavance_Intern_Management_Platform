@@ -16,6 +16,39 @@ interface Task {
   due_date?: string;
   assignee_name?: string;
   attachment_count?: number;
+  assignment_count?: number;
+  completed_count?: number;
+  in_progress_count?: number;
+  pending_count?: number;
+  progress?: number;
+  my_assignment?: {
+    task_id: string;
+    user_id: string;
+    status: string;
+    completion_status?: string | null;
+    review_status?: string | null;
+    assigned_at?: string | null;
+    submitted_at?: string | null;
+    completed_at?: string | null;
+  } | null;
+}
+
+interface TaskAssignment {
+  task_id: string;
+  user_id: string;
+  status: string;
+  completion_status?: string | null;
+  review_status?: string | null;
+  submission_notes?: string | null;
+  review_feedback?: string | null;
+  assigned_at?: string | null;
+  submitted_at?: string | null;
+  completed_at?: string | null;
+  reviewed_at?: string | null;
+  first_name: string;
+  last_name: string;
+  intern_id?: string;
+  email?: string;
 }
 
 interface InternOption {
@@ -77,6 +110,8 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
   const [teamOptions, setTeamOptions] = useState<TeamOption[]>([]);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [taskAttachments, setTaskAttachments] = useState<Record<string, TaskAttachment[]>>({});
+  const [taskAssignments, setTaskAssignments] = useState<Record<string, TaskAssignment[]>>({});
+  const [submissionDrafts, setSubmissionDrafts] = useState<Record<string, { notes: string; attachments: AttachmentPayload[] }>>({});
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [previewZoom, setPreviewZoom] = useState(1);
   const [isCreating, setIsCreating] = useState(false);
@@ -103,8 +138,22 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
   }, [preview?.previewUrl]);
 
   const submitTask = async (id: string) => {
-    await apiClient.patch(`/${params.domain}/tasks/${id}/submit`, { notes: 'Submitted via dashboard' });
+    const draft = submissionDrafts[id] || { notes: 'Submitted via dashboard', attachments: [] };
+    await apiClient.patch(`/${params.domain}/tasks/${id}/submit`, {
+      notes: draft.notes || 'Submitted via dashboard',
+      attachments: draft.attachments,
+    });
+    setSubmissionDrafts((current) => ({ ...current, [id]: { notes: '', attachments: [] } }));
     load();
+  };
+
+  const reviewAssignment = async (taskId: string, userId: string, decision: 'APPROVED' | 'CHANGES_REQUIRED' | 'REJECTED', feedback: string) => {
+    await apiClient.patch(`/${params.domain}/tasks/${taskId}/assignees/${userId}/review`, {
+      decision,
+      feedback,
+    });
+    await loadTaskAssignments(taskId);
+    await load();
   };
 
   const handleFileSelection = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -200,6 +249,12 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
     setTaskAttachments((current) => ({ ...current, [taskId]: attachments }));
   };
 
+  const loadTaskAssignments = async (taskId: string) => {
+    const assignments = await apiClient.get<TaskAssignment[]>(`/${params.domain}/tasks/${taskId}/assignees`);
+    setTaskAssignments((current) => ({ ...current, [taskId]: assignments }));
+    return assignments;
+  };
+
   const toggleTaskDetails = async (taskId: string) => {
     if (expandedTaskId === taskId) {
       setExpandedTaskId(null);
@@ -208,7 +263,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
       return;
     }
     setExpandedTaskId(taskId);
-    await loadTaskAttachments(taskId);
+    await Promise.all([loadTaskAttachments(taskId), loadTaskAssignments(taskId)]);
   };
 
   const getAttachmentKind = (attachment: TaskAttachment): PreviewKind => {
@@ -342,7 +397,57 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
     IN_PROGRESS: 'bg-blue-100 text-blue-700',
     SUBMITTED: 'bg-purple-100 text-purple-700',
     COMPLETED: 'bg-green-100 text-green-700',
+    UNDER_REVIEW: 'bg-violet-100 text-violet-700',
+    CHANGES_REQUIRED: 'bg-orange-100 text-orange-700',
+    ASSIGNED: 'bg-slate-100 text-slate-700',
+    NOT_STARTED: 'bg-amber-100 text-amber-700',
+    REJECTED: 'bg-red-100 text-red-700',
     OVERDUE: 'bg-red-100 text-red-700',
+  };
+
+  const formatAssignmentStatus = (status?: string | null) => {
+    if (!status) return 'Not started';
+    return status.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  };
+
+  const addTaskSubmissionFile = async (taskId: string, event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    if (files.length === 0) return;
+
+    const attachments = await Promise.all(
+      files.map((file) => {
+        return new Promise<AttachmentPayload>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = reader.result;
+            if (typeof result !== 'string') {
+              reject(new Error('Unable to read submission file.'));
+              return;
+            }
+            const extension = `.${file.name.split('.').pop()?.toLowerCase() || ''}`;
+            const isVideo = ['.mp4', '.mov', '.avi', '.webm', '.mkv', '.mpeg', '.mpg'].includes(extension);
+            resolve({
+              name: file.name,
+              type: isVideo ? 'VIDEO' : 'DOCUMENT',
+              mimeType: file.type || 'application/octet-stream',
+              size: file.size,
+              content: result.split(',')[1] || '',
+            });
+          };
+          reader.onerror = () => reject(new Error('Unable to read submission file.'));
+          reader.readAsDataURL(file);
+        });
+      })
+    );
+
+    setSubmissionDrafts((current) => ({
+      ...current,
+      [taskId]: {
+        notes: current[taskId]?.notes || '',
+        attachments: [...(current[taskId]?.attachments || []), ...attachments],
+      },
+    }));
+    event.target.value = '';
   };
 
   return (
@@ -463,10 +568,16 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                 <span className={`px-2 py-1 rounded text-xs font-medium ${statusColor[task.status] || 'bg-gray-100'}`}>
                   {task.status}
                 </span>
-                {isIntern && task.status === 'PENDING' && (
+                {isIntern && task.my_assignment && ['ASSIGNED', 'NOT_STARTED', 'IN_PROGRESS', 'CHANGES_REQUIRED', 'RESUBMITTED'].includes(task.my_assignment.status) && (
                   <button onClick={() => submitTask(task.id)} className="btn-primary text-sm py-1.5 px-3">Submit</button>
                 )}
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500">
+              {typeof task.assignment_count === 'number' && <span>{task.assignment_count} assignees</span>}
+              {typeof task.completed_count === 'number' && <span>{task.completed_count} completed</span>}
+              {typeof task.progress === 'number' && <span>{task.progress}% complete</span>}
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -476,49 +587,147 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
             </div>
 
             {expandedTaskId === task.id && (
-              <div className="rounded border border-gray-200 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="font-medium">Task resources</h4>
-                  {canAssignTasks && (
-                    <label className="text-sm text-blue-600 cursor-pointer">
-                      Add attachments
-                      <input type="file" multiple className="hidden" onChange={(event) => addMoreAttachments(task.id, event)} accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
-                    </label>
+              <div className="rounded border border-gray-200 p-4 space-y-6">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-medium">Task resources</h4>
+                    {canAssignTasks && (
+                      <label className="text-sm text-blue-600 cursor-pointer">
+                        Add attachments
+                        <input type="file" multiple className="hidden" onChange={(event) => addMoreAttachments(task.id, event)} accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
+                      </label>
+                    )}
+                  </div>
+
+                  {(taskAttachments[task.id] || []).length === 0 ? (
+                    <p className="text-sm text-gray-500">No attachments yet.</p>
+                  ) : (
+                    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                      {(taskAttachments[task.id] || []).map((attachment) => {
+                        const kind = getAttachmentKind(attachment);
+                        return (
+                          <div key={attachment.id} className="rounded border border-gray-200 p-3 bg-gray-50">
+                            <div className="flex items-center justify-between">
+                              <div className="text-3xl">{getAttachmentIcon(attachment)}</div>
+                              <span className="rounded-full bg-white px-2 py-1 text-[11px] font-medium text-gray-600">
+                                {kind === 'video' ? 'Video' : 'Document'}
+                              </span>
+                            </div>
+                            <p className="mt-3 font-medium text-sm">{attachment.file_name}</p>
+                            <p className="mt-1 text-xs text-gray-500">{attachment.attachment_type.toLowerCase()} • {(attachment.file_size_bytes / (1024 * 1024)).toFixed(2)} MB</p>
+                            <div className="mt-4 flex flex-wrap gap-2">
+                              <button type="button" onClick={() => openAttachment(task.id, attachment)} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white">
+                                {kind === 'video' ? 'Play' : 'View'}
+                              </button>
+                              <button type="button" onClick={() => downloadAttachment(task.id, attachment)} className="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700">
+                                Download
+                              </button>
+                              {canAssignTasks && (
+                                <button type="button" onClick={() => removeExistingAttachment(task.id, attachment.id)} className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-600">
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
 
-                {(taskAttachments[task.id] || []).length === 0 ? (
-                  <p className="text-sm text-gray-500">No attachments yet.</p>
-                ) : (
-                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    {(taskAttachments[task.id] || []).map((attachment) => {
-                      const kind = getAttachmentKind(attachment);
-                      return (
-                        <div key={attachment.id} className="rounded border border-gray-200 p-3 bg-gray-50">
-                          <div className="flex items-center justify-between">
-                            <div className="text-3xl">{getAttachmentIcon(attachment)}</div>
-                            <span className="rounded-full bg-white px-2 py-1 text-[11px] font-medium text-gray-600">
-                              {kind === 'video' ? 'Video' : 'Document'}
-                            </span>
+                <div className="space-y-3">
+                  <h4 className="font-medium">Assignment progress</h4>
+                  {(taskAssignments[task.id] || []).length > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full text-sm">
+                        <thead>
+                          <tr className="border-b text-left text-gray-600">
+                            <th className="py-2 pr-4">Intern</th>
+                            <th className="py-2 pr-4">Status</th>
+                            <th className="py-2 pr-4">Submitted</th>
+                            <th className="py-2 pr-4">Completion</th>
+                            <th className="py-2 pr-4">Review</th>
+                            {canAssignTasks && <th className="py-2">Action</th>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(taskAssignments[task.id] || []).map((assignment) => (
+                            <tr key={`${task.id}-${assignment.user_id}`} className="border-b align-top">
+                              <td className="py-3 pr-4">
+                                <div className="font-medium">{assignment.first_name} {assignment.last_name}</div>
+                                <div className="text-xs text-gray-500">{assignment.intern_id || assignment.email || 'Intern'}</div>
+                              </td>
+                              <td className="py-3 pr-4">
+                                <span className={`inline-flex rounded px-2 py-1 text-[11px] font-medium ${statusColor[assignment.status] || 'bg-gray-100 text-gray-700'}`}>
+                                  {formatAssignmentStatus(assignment.status)}
+                                </span>
+                              </td>
+                              <td className="py-3 pr-4 text-gray-600">
+                                {assignment.submitted_at ? new Date(assignment.submitted_at).toLocaleString() : '—'}
+                              </td>
+                              <td className="py-3 pr-4 text-gray-600">
+                                {assignment.completion_status ? formatAssignmentStatus(assignment.completion_status) : 'Not completed'}
+                              </td>
+                              <td className="py-3 pr-4 text-gray-600">
+                                {assignment.review_status ? formatAssignmentStatus(assignment.review_status) : 'Pending'}
+                              </td>
+                              {canAssignTasks && (
+                                <td className="py-3">
+                                  {assignment.user_id !== user?.id && (
+                                    <div className="flex flex-wrap gap-2">
+                                      <button type="button" onClick={() => reviewAssignment(task.id, assignment.user_id, 'APPROVED', 'Approved by team lead')} className="rounded bg-green-600 px-2 py-1 text-xs text-white">Approve</button>
+                                      <button type="button" onClick={() => reviewAssignment(task.id, assignment.user_id, 'CHANGES_REQUIRED', 'Please revise the submission')} className="rounded bg-orange-500 px-2 py-1 text-xs text-white">Needs changes</button>
+                                      <button type="button" onClick={() => reviewAssignment(task.id, assignment.user_id, 'REJECTED', 'Rejected by team lead')} className="rounded bg-red-600 px-2 py-1 text-xs text-white">Reject</button>
+                                    </div>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-500">No assignee details loaded yet.</p>
+                  )}
+                </div>
+
+                {isIntern && task.my_assignment && (
+                  <div className="space-y-3 rounded border border-blue-200 bg-blue-50 p-3">
+                    <h4 className="font-medium text-blue-900">Submit your work</h4>
+                    <textarea
+                      value={submissionDrafts[task.id]?.notes || ''}
+                      onChange={(e) => setSubmissionDrafts((current) => ({
+                        ...current,
+                        [task.id]: { notes: e.target.value, attachments: current[task.id]?.attachments || [] },
+                      }))}
+                      rows={3}
+                      className="w-full rounded border border-blue-200 px-3 py-2"
+                      placeholder="Add comments, summary, or notes for your submission"
+                    />
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="cursor-pointer rounded bg-blue-600 px-3 py-2 text-sm text-white">
+                        Add files
+                        <input type="file" multiple className="hidden" onChange={(event) => addTaskSubmissionFile(task.id, event)} accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
+                      </label>
+                      <button type="button" onClick={() => submitTask(task.id)} className="rounded bg-green-600 px-3 py-2 text-sm text-white">Submit task</button>
+                    </div>
+                    {(submissionDrafts[task.id]?.attachments || []).length > 0 && (
+                      <div className="space-y-2">
+                        {(submissionDrafts[task.id]?.attachments || []).map((attachment, attachmentIndex) => (
+                          <div key={`${attachment.name}-${attachmentIndex}`} className="flex items-center justify-between rounded border border-blue-200 bg-white px-3 py-2 text-sm">
+                            <span>{attachment.name}</span>
+                            <button type="button" onClick={() => setSubmissionDrafts((current) => ({
+                              ...current,
+                              [task.id]: {
+                                notes: current[task.id]?.notes || '',
+                                attachments: (current[task.id]?.attachments || []).filter((_, idx) => idx !== attachmentIndex),
+                              },
+                            }))} className="text-red-600">Remove</button>
                           </div>
-                          <p className="mt-3 font-medium text-sm">{attachment.file_name}</p>
-                          <p className="mt-1 text-xs text-gray-500">{attachment.attachment_type.toLowerCase()} • {(attachment.file_size_bytes / (1024 * 1024)).toFixed(2)} MB</p>
-                          <div className="mt-4 flex flex-wrap gap-2">
-                            <button type="button" onClick={() => openAttachment(task.id, attachment)} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white">
-                              {kind === 'video' ? 'Play' : 'View'}
-                            </button>
-                            <button type="button" onClick={() => downloadAttachment(task.id, attachment)} className="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700">
-                              Download
-                            </button>
-                            {canAssignTasks && (
-                              <button type="button" onClick={() => removeExistingAttachment(task.id, attachment.id)} className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-600">
-                                Remove
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

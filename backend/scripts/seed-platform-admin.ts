@@ -34,6 +34,9 @@ async function run() {
     }
 
     await client.query('SELECT create_tenant_schema($1, $2)', [schemaName, companyCode]);
+    await client.query(
+      `ALTER TABLE IF EXISTS "${schemaName}".users ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT '[]'`
+    );
 
     const existingUser = await client.query(
       `SELECT id FROM "${schemaName}".users WHERE email = $1 OR employee_id = $2`,

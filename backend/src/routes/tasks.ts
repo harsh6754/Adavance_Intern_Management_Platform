@@ -145,6 +145,49 @@ async function persistTaskAttachments(schema: string, taskId: string, userId: st
   }
 }
 
+async function ensureTaskAssignmentSchema(schema: string): Promise<void> {
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS assigned_by UUID`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ DEFAULT NOW()`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'ASSIGNED'`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS completion_status VARCHAR(30) DEFAULT 'NOT_COMPLETED'`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS review_status VARCHAR(30) DEFAULT 'PENDING'`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS submission_notes TEXT`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS review_feedback TEXT`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS reviewed_by UUID`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`);
+
+  await query(`CREATE TABLE IF NOT EXISTS ${tenantTable(schema, 'task_submissions')} (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    task_id UUID NOT NULL,
+    user_id UUID NOT NULL,
+    task_assignment_key VARCHAR(100),
+    status VARCHAR(30) DEFAULT 'SUBMITTED',
+    comments TEXT,
+    reviewed_by UUID,
+    reviewed_at TIMESTAMPTZ,
+    feedback TEXT,
+    completion_status VARCHAR(30) DEFAULT 'NOT_COMPLETED',
+    submitted_at TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`);
+
+  await query(`CREATE TABLE IF NOT EXISTS ${tenantTable(schema, 'submission_attachments')} (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    submission_id UUID NOT NULL,
+    user_id UUID NOT NULL,
+    file_name VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(255) NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    file_type VARCHAR(20) DEFAULT 'DOCUMENT',
+    file_data BYTEA NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`);
+}
+
 const taskSchema = Joi.object({
   title: Joi.string().required(),
   description: Joi.string().allow('', null),
@@ -179,6 +222,7 @@ router.use('/:domain/tasks', authenticate, resolveTenant, requireSameTenant);
 router.get('/:domain/tasks', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
+    await ensureTaskAssignmentSchema(schema);
     const isIntern = req.user!.role === 'INTERN';
     const visibleInternIds = await getVisibleInternIdsForUser(schema, req.user! as JwtPayload);
 
@@ -260,15 +304,51 @@ router.get('/:domain/tasks', async (req: Request, res: Response) => {
       }
     }
 
+    const taskIds = tasks.map((task) => String(task.id));
+    const assignmentRows = taskIds.length
+      ? await query<{
+          task_id: string;
+          user_id: string;
+          status: string | null;
+          completion_status: string | null;
+          review_status: string | null;
+          assigned_at: string | null;
+          completed_at: string | null;
+          submitted_at: string | null;
+        }>(
+          `SELECT task_id, user_id, status, completion_status, review_status, assigned_at, completed_at, submitted_at
+           FROM ${tenantTable(schema, 'tasks_assignees')}
+           WHERE task_id = ANY($1::uuid[])`,
+          [taskIds]
+        )
+      : [];
+
     const tasksWithCount = await Promise.all(
       tasks.map(async (task: Record<string, unknown>) => {
         const countResult = await queryOne<{ count: string }>(
           `SELECT COUNT(*)::text AS count FROM ${tenantTable(schema, 'task_attachments')} WHERE task_id = $1`,
           [task.id]
         );
+
+        const assigneeRows = assignmentRows.filter((entry) => entry.task_id === task.id);
+        const totalAssignees = assigneeRows.length;
+        const completedCount = assigneeRows.filter((entry) => entry.status === 'COMPLETED').length;
+        const inProgressCount = assigneeRows.filter((entry) => ['IN_PROGRESS', 'UNDER_REVIEW', 'SUBMITTED', 'RESUBMITTED'].includes(String(entry.status))).length;
+        const pendingCount = assigneeRows.filter((entry) => ['ASSIGNED', 'NOT_STARTED', 'CHANGES_REQUIRED'].includes(String(entry.status))).length;
+        const progress = totalAssignees > 0 ? Math.round((completedCount / totalAssignees) * 100) : 0;
+        const myAssignment = isIntern
+          ? assigneeRows.find((entry) => entry.user_id === req.user!.userId) ?? null
+          : null;
+
         return {
           ...task,
           attachment_count: countResult?.count ? parseInt(countResult.count, 10) : 0,
+          assignment_count: totalAssignees,
+          completed_count: completedCount,
+          in_progress_count: inProgressCount,
+          pending_count: pendingCount,
+          progress,
+          my_assignment: myAssignment,
         };
       })
     );
@@ -281,13 +361,14 @@ router.get('/:domain/tasks', async (req: Request, res: Response) => {
 
 router.post('/:domain/tasks', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
   try {
+    const schema = req.tenantSchema!;
+    await ensureTaskAssignmentSchema(schema);
     const { error, value } = taskSchema.validate(req.body);
     if (error) {
       res.status(400).json({ error: error.details[0].message });
       return;
     }
 
-    const schema = req.tenantSchema!;
     const assignees: string[] = Array.isArray(value.assignedTo)
       ? value.assignedTo
       : value.assignedTo ? [value.assignedTo] : [];
@@ -389,6 +470,18 @@ router.post('/:domain/tasks', requireMinRole('TEAM_LEAD'), async (req: Request, 
         throw e;
       }
 
+      await query(
+        `INSERT INTO ${tenantTable(schema, 'tasks_assignees')}
+         (task_id, user_id, assigned_by, assigned_at, status, completion_status, review_status, updated_at)
+         VALUES ($1, $2, $3, NOW(), 'ASSIGNED', 'NOT_COMPLETED', 'PENDING', NOW())
+         ON CONFLICT (task_id, user_id) DO UPDATE SET
+           assigned_by = EXCLUDED.assigned_by,
+           assigned_at = COALESCE(${tenantTable(schema, 'tasks_assignees')}.assigned_at, NOW()),
+           status = CASE WHEN ${tenantTable(schema, 'tasks_assignees')}.status IN ('COMPLETED', 'UNDER_REVIEW', 'CHANGES_REQUIRED') THEN ${tenantTable(schema, 'tasks_assignees')}.status ELSE 'ASSIGNED' END,
+           updated_at = NOW()`,
+        [task.id, userId, req.user!.userId]
+      );
+
       await createNotification(schema, userId, 'New Task Assigned', `You have been assigned: ${value.title}`, 'TASK');
     }
 
@@ -403,9 +496,37 @@ router.post('/:domain/tasks', requireMinRole('TEAM_LEAD'), async (req: Request, 
   }
 });
 
+router.get('/:domain/tasks/:id/assignees', async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    await ensureTaskAssignmentSchema(schema);
+    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
+    if (!hasAccess) {
+      res.status(404).json({ error: 'Task not found or not accessible' });
+      return;
+    }
+
+    const rows = await query(
+      `SELECT ta.task_id, ta.user_id, ta.status, ta.completion_status, ta.review_status, ta.submission_notes, ta.review_feedback,
+              ta.assigned_at, ta.submitted_at, ta.completed_at, ta.reviewed_at,
+              u.first_name, u.last_name, u.intern_id, u.email
+       FROM ${tenantTable(schema, 'tasks_assignees')} ta
+       JOIN ${tenantTable(schema, 'users')} u ON ta.user_id = u.id
+       WHERE ta.task_id = $1
+       ORDER BY ta.assigned_at ASC`,
+      [req.params.id]
+    );
+
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch task assignment status' });
+  }
+});
+
 router.get('/:domain/tasks/:id/attachments', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
+    await ensureTaskAssignmentSchema(schema);
     const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
     if (!hasAccess) {
       res.status(404).json({ error: 'Task not found or not accessible' });
@@ -503,25 +624,122 @@ router.get('/:domain/tasks/:id/attachments/:attachmentId/file', async (req: Requ
 router.patch('/:domain/tasks/:id/submit', async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
-    const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
-    if (!hasAccess) {
-      res.status(404).json({ error: 'Task not found or not assigned to you' });
-      return;
-    }
-
-    const task = await queryOne(
-      `UPDATE ${tenantTable(schema, 'tasks')}
-       SET status = 'SUBMITTED', submission_url = $1, submission_notes = $2, submitted_at = NOW(), updated_at = NOW()
-       WHERE id = $3 RETURNING *`,
-      [req.body.submissionUrl, req.body.notes, req.params.id]
-    );
+    await ensureTaskAssignmentSchema(schema);
+    const task = await queryOne<{ id: string }>(`SELECT id FROM ${tenantTable(schema, 'tasks')} WHERE id = $1`, [req.params.id]);
     if (!task) {
       res.status(404).json({ error: 'Task not found' });
       return;
     }
-    res.json(task);
+
+    const assignment = await queryOne(
+      `SELECT * FROM ${tenantTable(schema, 'tasks_assignees')} WHERE task_id = $1 AND user_id = $2`,
+      [req.params.id, req.user!.userId]
+    );
+    if (!assignment) {
+      res.status(404).json({ error: 'Task not assigned to you' });
+      return;
+    }
+
+    const dueDate = await queryOne<{ due_date: string | null }>(
+      `SELECT due_date FROM ${tenantTable(schema, 'tasks')} WHERE id = $1`,
+      [req.params.id]
+    );
+
+    const completedAt = new Date();
+    const isOnTime = dueDate?.due_date ? completedAt <= new Date(dueDate.due_date) : true;
+
+    const submission = await queryOne(
+      `INSERT INTO ${tenantTable(schema, 'task_submissions')}
+       (task_id, user_id, task_assignment_key, status, comments, completion_status, submitted_at)
+       VALUES ($1, $2, $3, 'SUBMITTED', $4, $5, NOW()) RETURNING *`,
+      [req.params.id, req.user!.userId, `${req.params.id}:${req.user!.userId}`, req.body.notes || '', isOnTime ? 'ON_TIME' : 'LATE']
+    );
+    if (!submission) {
+      throw new Error('Failed to create task submission');
+    }
+
+    if (Array.isArray(req.body.attachments) && req.body.attachments.length > 0) {
+      for (const attachment of req.body.attachments as AttachmentPayload[]) {
+        const validationError = validateAttachmentPayload(attachment);
+        if (validationError) {
+          throw new Error(validationError);
+        }
+
+        const fileBuffer = Buffer.from(attachment.content || '', 'base64');
+        await query(
+          `INSERT INTO ${tenantTable(schema, 'submission_attachments')}
+           (submission_id, user_id, file_name, mime_type, file_size_bytes, file_type, file_data)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [submission.id, req.user!.userId, attachment.name, attachment.mimeType || 'application/octet-stream', typeof attachment.size === 'number' ? attachment.size : fileBuffer.length, normalizeAttachmentType(attachment.type), fileBuffer]
+        );
+      }
+    }
+
+    const updatedAssignment = await queryOne(
+      `UPDATE ${tenantTable(schema, 'tasks_assignees')}
+       SET status = 'SUBMITTED', review_status = 'PENDING', submission_notes = $1, submitted_at = NOW(), updated_at = NOW()
+       WHERE task_id = $2 AND user_id = $3 RETURNING *`,
+      [req.body.notes || '', req.params.id, req.user!.userId]
+    );
+
+    await createNotification(schema, req.user!.userId, 'Task Submitted', `Your task submission has been recorded for ${task.id}.`, 'TASK');
+    res.json({ submission, assignment: updatedAssignment });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to submit task' });
+    res.status(500).json({ error: (err as Error).message || 'Failed to submit task' });
+  }
+});
+
+router.patch('/:domain/tasks/:id/assignees/:userId/review', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    await ensureTaskAssignmentSchema(schema);
+    const decision = String(req.body.decision || 'APPROVED').toUpperCase();
+    const feedback = String(req.body.feedback || '');
+
+    const assignment = await queryOne(
+      `SELECT * FROM ${tenantTable(schema, 'tasks_assignees')} WHERE task_id = $1 AND user_id = $2`,
+      [req.params.id, req.params.userId]
+    );
+    if (!assignment) {
+      res.status(404).json({ error: 'Assignment not found' });
+      return;
+    }
+
+    const dueDate = await queryOne<{ due_date: string | null }>(
+      `SELECT due_date FROM ${tenantTable(schema, 'tasks')} WHERE id = $1`,
+      [req.params.id]
+    );
+    const completedAt = new Date();
+    const isLate = dueDate?.due_date ? completedAt > new Date(dueDate.due_date) : false;
+
+    const finalStatus = decision === 'APPROVED' ? 'COMPLETED' : decision === 'CHANGES_REQUIRED' ? 'CHANGES_REQUIRED' : 'REJECTED';
+    const finalReviewStatus = decision === 'APPROVED' ? 'APPROVED' : decision === 'CHANGES_REQUIRED' ? 'CHANGES_REQUIRED' : 'REJECTED';
+
+    const updatedAssignment = await queryOne(
+      `UPDATE ${tenantTable(schema, 'tasks_assignees')}
+       SET status = $1,
+           review_status = $2,
+           review_feedback = $3,
+           reviewed_by = $4,
+           reviewed_at = NOW(),
+           completion_status = $5,
+           completed_at = CASE WHEN $1 = 'COMPLETED' THEN COALESCE(completed_at, NOW()) ELSE completed_at END,
+           updated_at = NOW()
+       WHERE task_id = $2 AND user_id = $3 RETURNING *`,
+      [finalStatus, finalReviewStatus, feedback, req.user!.userId, isLate ? 'LATE' : 'ON_TIME', req.params.id, req.params.userId]
+    );
+
+    await query(
+      `UPDATE ${tenantTable(schema, 'task_submissions')}
+       SET status = $1, reviewed_by = $2, reviewed_at = NOW(), feedback = $3, completion_status = $4
+       WHERE task_id = $5 AND user_id = $6`,
+      [finalReviewStatus, req.user!.userId, feedback, isLate ? 'LATE' : 'ON_TIME', req.params.id, req.params.userId]
+    );
+
+    await createNotification(schema, req.params.userId, 'Task Review Updated', `Your task has been ${finalReviewStatus.toLowerCase()}.`, 'TASK');
+    res.json(updatedAssignment);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to review task submission' });
   }
 });
 

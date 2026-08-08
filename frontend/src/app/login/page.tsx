@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api, LoginResponse } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { Building2, LogIn } from 'lucide-react';
+import { ArrowRight, ShieldCheck } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -34,62 +34,100 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(circle_at_top,_#eff6ff,_#f8fafc_55%,_#eef2ff_100%)] px-4 py-8 sm:px-6 lg:px-8">
-      <div className="mx-auto flex w-full max-w-md flex-col">
-        <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600/10 text-blue-600 shadow-sm">
-            <Building2 className="h-7 w-7" />
-          </div>
-          <h1 className="text-2xl font-bold text-slate-900">Company Portal Login</h1>
-          <p className="mt-2 text-sm text-slate-600">Sign in with your employee or intern credentials</p>
+    <div className="login-shell">
+      <aside className="login-visual-panel">
+        <div className="login-brand">
+          <span className="brand-mark" aria-label="NEXORA logo">
+            <svg viewBox="0 0 120 120" role="img" aria-hidden="true">
+              <defs>
+                <linearGradient id="nexoraBrand" x1="0%" x2="100%" y1="0%" y2="100%">
+                  <stop offset="0%" stopColor="#ffffff" />
+                  <stop offset="100%" stopColor="#dbeafe" />
+                </linearGradient>
+              </defs>
+              <circle cx="60" cy="60" r="58" fill="rgba(15,23,42,0.96)" />
+              <path d="M28 88V28H42L60 60L78 28H92V88H78V54L63 76H57L42 54V88H28Z" fill="url(#nexoraBrand)" />
+              <path d="M84 32H102V46H84V32Z" fill="#f4bf2d" />
+              <path d="M84 54H102V68H84V54Z" fill="#f4bf2d" opacity="0.8" />
+            </svg>
+          </span>
+          <span>nexora</span>
         </div>
-
-        <form onSubmit={handleSubmit} className="card space-y-5">
-          {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
-          )}
-
-          <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700">Intern ID / Email / Employee ID</label>
-            <input
-              type="text"
-              className="input-field"
-              placeholder="CASEPOINT-INT-000001 or email"
-              value={loginId}
-              onChange={(e) => setLoginId(e.target.value)}
-              required
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700">Password</label>
-            <input
-              type="password"
-              className="input-field"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-          </div>
-
-          <button type="submit" disabled={loading} className="btn-primary flex w-full items-center justify-center gap-2">
-            <LogIn className="h-4 w-4" />
-            {loading ? 'Signing in...' : 'Sign In'}
-          </button>
-        </form>
-
-        <div className="mt-6 flex flex-col gap-2 text-sm text-slate-600 sm:flex-row sm:items-center sm:justify-between">
-          <p>
-            New company?{' '}
-            <Link href="/register" className="font-medium text-blue-600 hover:underline">
-              Register here
-            </Link>
-          </p>
-          <Link href="/admin-login" className="font-medium text-blue-600 hover:underline">
-            Platform admin login
-          </Link>
+        <div className="login-photo-frame">
+          <div className="login-photo" />
         </div>
+      </aside>
+
+      <div className="top-user-badge">
+        <div className="user-badge-avatar">A</div>
       </div>
+
+      <main className="login-form-panel">
+        <div className="login-form-card">
+          <div className="login-avatar">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+
+          <h1>Log In</h1>
+
+          <form onSubmit={handleSubmit} className="login-form">
+            {error && <div className="login-error">{error}</div>}
+
+            <div className="form-group">
+              <label htmlFor="loginId">Username</label>
+              <input
+                id="loginId"
+                type="text"
+                value={loginId}
+                onChange={(e) => setLoginId(e.target.value)}
+                placeholder="Username or email"
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="password">Password</label>
+              <input
+                id="password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password"
+                required
+              />
+            </div>
+
+            <button type="submit" disabled={loading}>
+              {loading ? 'Signing in...' : 'Next'}
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </form>
+
+          <p className="login-terms">
+            By logging in you agree to our{' '}
+            <Link href="#">End User License Agreement</Link>
+          </p>
+
+          <p className="login-security">
+            We know that keeping your data secure and safe is important. Learn more about our{' '}
+            <Link href="#">Security</Link>
+          </p>
+
+          <div className="login-meta">Version 1.0.0</div>
+
+          <div className="login-footer-links">
+            <Link href="#">nexora.io</Link>
+            <span>•</span>
+            <Link href="#">Privacy Policy</Link>
+          </div>
+
+          <div className="login-copyright">Copyright © 2026 NEXORA | All rights reserved</div>
+
+          <div className="login-bottom-link">
+            <Link href="/admin-login">Platform admin login</Link>
+          </div>
+        </div>
+      </main>
     </div>
   );
 }

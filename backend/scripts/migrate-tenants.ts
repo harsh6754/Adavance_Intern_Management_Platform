@@ -16,10 +16,84 @@ async function run() {
         `ALTER TABLE IF EXISTS "${schema}".users ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT '[]'`
       );
       await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".users ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT false`
+      );
+      await pool.query(
         `ALTER TABLE IF EXISTS "${schema}".tasks ADD COLUMN IF NOT EXISTS instructions TEXT`
       );
       await pool.query(
         `ALTER TABLE IF EXISTS "${schema}".tasks ADD COLUMN IF NOT EXISTS start_date TIMESTAMPTZ`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS assigned_by UUID`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ DEFAULT NOW()`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'ASSIGNED'`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS completion_status VARCHAR(30) DEFAULT 'NOT_COMPLETED'`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS review_status VARCHAR(30) DEFAULT 'PENDING'`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS submission_notes TEXT`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS review_feedback TEXT`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS reviewed_by UUID`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ`
+      );
+      await pool.query(
+        `ALTER TABLE IF EXISTS "${schema}".tasks_assignees ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`
+      );
+      await pool.query(
+        `CREATE TABLE IF NOT EXISTS "${schema}".task_submissions (
+          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+          task_id UUID NOT NULL,
+          user_id UUID NOT NULL,
+          task_assignment_key VARCHAR(100),
+          status VARCHAR(30) DEFAULT 'SUBMITTED',
+          comments TEXT,
+          reviewed_by UUID,
+          reviewed_at TIMESTAMPTZ,
+          feedback TEXT,
+          completion_status VARCHAR(30) DEFAULT 'NOT_COMPLETED',
+          submitted_at TIMESTAMPTZ DEFAULT NOW(),
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        )`
+      );
+      await pool.query(
+        `CREATE TABLE IF NOT EXISTS "${schema}".submission_attachments (
+          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+          submission_id UUID NOT NULL,
+          user_id UUID NOT NULL,
+          file_name VARCHAR(255) NOT NULL,
+          mime_type VARCHAR(255) NOT NULL,
+          file_size_bytes INTEGER NOT NULL,
+          file_type VARCHAR(20) DEFAULT 'DOCUMENT',
+          file_data BYTEA NOT NULL,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        )`
       );
       await pool.query(
         `CREATE TABLE IF NOT EXISTS "${schema}".task_attachments (

@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import Joi from 'joi';
-import { query, queryOne, tenantTable } from '../db';
+import { query, queryOne, tenantTable, ensureTenantLeaveTables } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireSameTenant } from '../middleware/rbac';
 import { getVisibleInternUserIds, resolveLeaveApprover } from '../utils/hierarchy';
@@ -15,7 +15,49 @@ async function ensureAttendanceSchema(schema: string): Promise<void> {
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'leave_requests')} ADD COLUMN IF NOT EXISTS comments TEXT`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'leave_requests')} ADD COLUMN IF NOT EXISTS attachment_url TEXT`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'leave_requests')} ADD COLUMN IF NOT EXISTS decision_reason TEXT`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'leave_requests')} ADD COLUMN IF NOT EXISTS total_days NUMERIC(6,2) DEFAULT 0`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'leave_requests')} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`);
+  await ensureTenantLeaveTables(schema);
+}
+
+const DEFAULT_LEAVE_TYPE_CODES = ['SICK', 'CASUAL', 'WFH', 'FLEXI', 'PAID'] as const;
+
+function normalizeLeaveCode(value: string): string {
+  return String(value || '').trim().toUpperCase().replace(/\s+/g, '_');
+}
+
+function calculateRequestedDays(startDate: string, endDate: string): number {
+  if (!startDate || !endDate) return 0;
+  const start = new Date(startDate);
+  const end = new Date(endDate);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return 0;
+  const diffMs = Math.max(0, end.getTime() - start.getTime());
+  return Math.max(1, Math.round((diffMs / (1000 * 60 * 60 * 24)) + 1));
+}
+
+async function getUserLeaveBalances(schema: string, userId: string) {
+  const balances = await query<{ id: string; code: string; name: string; allocated_days: string; approved_days: string; pending_days: string; available_days: string }>(
+    `SELECT lt.code, lt.name,
+            COALESCE(lb.allocated_days, 0) AS allocated_days,
+            COALESCE(lb.approved_days, 0) AS approved_days,
+            COALESCE(lb.pending_days, 0) AS pending_days,
+            COALESCE(lb.allocated_days, 0) - COALESCE(lb.approved_days, 0) - COALESCE(lb.pending_days, 0) AS available_days
+     FROM ${tenantTable(schema, 'leave_types')} lt
+     LEFT JOIN ${tenantTable(schema, 'leave_balances')} lb
+       ON lb.leave_type_id = lt.id AND lb.user_id = $1
+     WHERE lt.is_enabled = true
+     ORDER BY lt.name ASC`,
+    [userId]
+  );
+
+  return balances.map((item) => ({
+    code: item.code,
+    name: item.name,
+    allocated_days: Number(item.allocated_days || 0),
+    approved_days: Number(item.approved_days || 0),
+    pending_days: Number(item.pending_days || 0),
+    available_days: Number(item.available_days || 0),
+  }));
 }
 
 function canViewAttendance(req: Request): boolean {
@@ -106,6 +148,7 @@ router.get('/:domain/attendance', async (req: Request, res: Response) => {
        ORDER BY lr.created_at DESC LIMIT 50`,
       [visibleInternIds, isIntern]
     );
+    const leaveBalances = isIntern ? await getUserLeaveBalances(schema, req.user!.userId) : [];
 
     res.json({
       today: todayRecord,
@@ -115,6 +158,7 @@ router.get('/:domain/attendance', async (req: Request, res: Response) => {
         onLeaveToday: onLeaveTodayRows.length,
       },
       leaveRequests: isIntern ? leaveRequests.filter((request) => request.user_id === req.user!.userId) : leaveRequests,
+      leaveBalances,
       canApproveLeave: canApproveLeave(req),
     });
   } catch (error) {
@@ -289,6 +333,7 @@ router.post('/:domain/attendance/leave', async (req: Request, res: Response) => 
       leaveType: Joi.string().required(),
       startDate: Joi.date().iso().required(),
       endDate: Joi.date().iso().required(),
+      totalDays: Joi.number().min(0.5).required(),
       reason: Joi.string().required(),
       comments: Joi.string().allow(''),
       attachmentUrl: Joi.string().allow(''),
@@ -301,12 +346,45 @@ router.post('/:domain/attendance/leave', async (req: Request, res: Response) => 
 
     const tenantSchema = req.tenantSchema!;
     await ensureAttendanceSchema(tenantSchema);
+    const normalizedCode = normalizeLeaveCode(req.body.leaveType);
+    const leaveType = await queryOne<{ id: string; code: string; name: string; is_enabled: boolean }>(
+      `SELECT * FROM ${tenantTable(tenantSchema, 'leave_types')} WHERE code = $1 AND is_enabled = true`,
+      [normalizedCode]
+    );
+    if (!leaveType) {
+      res.status(400).json({ error: 'Selected leave type is not available for this intern.' });
+      return;
+    }
+
+    const balance = await queryOne<{ allocated_days: string; approved_days: string; pending_days: string }>(
+      `SELECT allocated_days, approved_days, pending_days
+       FROM ${tenantTable(tenantSchema, 'leave_balances')}
+       WHERE user_id = $1 AND leave_type_id = $2`,
+      [req.user!.userId, leaveType.id]
+    );
+
+    const requestedDays = Number(req.body.totalDays || calculateRequestedDays(req.body.startDate, req.body.endDate));
+    const availableDays = Number(balance?.allocated_days || 0) - Number(balance?.approved_days || 0) - Number(balance?.pending_days || 0);
+    if (!balance || availableDays < requestedDays) {
+      res.status(400).json({ error: `Insufficient ${leaveType.name} balance. You have only ${Math.max(0, availableDays)} day(s) available.` });
+      return;
+    }
+
     const approverId = await resolveLeaveApprover(tenantSchema, req.user!.userId);
     const leave = await queryOne(
-      `INSERT INTO ${tenantTable(tenantSchema, 'leave_requests')} (user_id, leave_type, start_date, end_date, reason, comments, attachment_url, status, reviewed_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8) RETURNING *`,
-      [req.user!.userId, req.body.leaveType, req.body.startDate, req.body.endDate, req.body.reason, req.body.comments || '', req.body.attachmentUrl || '', approverId]
+      `INSERT INTO ${tenantTable(tenantSchema, 'leave_requests')} (user_id, leave_type, start_date, end_date, reason, comments, attachment_url, total_days, status, reviewed_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9) RETURNING *`,
+      [req.user!.userId, leaveType.name, req.body.startDate, req.body.endDate, req.body.reason, req.body.comments || '', req.body.attachmentUrl || '', requestedDays, approverId]
     );
+
+    await query(
+      `UPDATE ${tenantTable(tenantSchema, 'leave_balances')}
+       SET pending_days = COALESCE(pending_days, 0) + $1,
+           updated_at = NOW()
+       WHERE user_id = $2 AND leave_type_id = $3`,
+      [requestedDays, req.user!.userId, leaveType.id]
+    );
+
     res.status(201).json(leave);
   } catch (error) {
     console.error(error);
@@ -334,7 +412,7 @@ router.patch('/:domain/attendance/leave/:id/decision', async (req: Request, res:
     const schema = req.tenantSchema!;
     await ensureAttendanceSchema(schema);
     const status = req.body.action === 'approve' ? 'APPROVED' : 'REJECTED';
-    const request = await queryOne(
+    const request = await queryOne<{ id: string; user_id: string; leave_type: string; total_days: string; status: string }>(
       `UPDATE ${tenantTable(schema, 'leave_requests')}
        SET status = $1, reviewed_by = $2, decision_reason = $3, updated_at = NOW()
        WHERE id = $4 RETURNING *`,
@@ -344,6 +422,32 @@ router.patch('/:domain/attendance/leave/:id/decision', async (req: Request, res:
     if (!request) {
       res.status(404).json({ error: 'Leave request not found' });
       return;
+    }
+
+    const leaveType = await queryOne<{ id: string; code: string; name: string }>(
+      `SELECT * FROM ${tenantTable(schema, 'leave_types')} WHERE name = $1 LIMIT 1`,
+      [request.leave_type]
+    );
+    if (leaveType) {
+      const requestedDays = Number(request.total_days || 0);
+      if (req.body.action === 'approve') {
+        await query(
+          `UPDATE ${tenantTable(schema, 'leave_balances')}
+           SET approved_days = COALESCE(approved_days, 0) + $1,
+               pending_days = GREATEST(COALESCE(pending_days, 0) - $1, 0),
+               updated_at = NOW()
+           WHERE user_id = $2 AND leave_type_id = $3`,
+          [requestedDays, request.user_id, leaveType.id]
+        );
+      } else {
+        await query(
+          `UPDATE ${tenantTable(schema, 'leave_balances')}
+           SET pending_days = GREATEST(COALESCE(pending_days, 0) - $1, 0),
+               updated_at = NOW()
+           WHERE user_id = $2 AND leave_type_id = $3`,
+          [requestedDays, request.user_id, leaveType.id]
+        );
+      }
     }
 
     res.json(request);

@@ -29,6 +29,15 @@ interface LeaveRequest {
   intern_id?: string;
 }
 
+interface LeaveBalance {
+  code: string;
+  name: string;
+  allocated_days: number;
+  approved_days: number;
+  pending_days: number;
+  available_days: number;
+}
+
 interface AttendancePayload {
   today: AttendanceRecord | null;
   history: AttendanceRecord[];
@@ -40,6 +49,7 @@ interface AttendancePayload {
     notCheckedIn: number;
   };
   leaveRequests: LeaveRequest[];
+  leaveBalances: LeaveBalance[];
   canApproveLeave: boolean;
 }
 
@@ -51,8 +61,9 @@ export default function AttendancePage({ params }: { params: { domain: string } 
   const [history, setHistory] = useState<AttendanceRecord[]>([]);
   const [summary, setSummary] = useState<AttendancePayload['summary'] | null>(null);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [leaveBalances, setLeaveBalances] = useState<LeaveBalance[]>([]);
   const [canApproveLeave, setCanApproveLeave] = useState(false);
-  const [leaveForm, setLeaveForm] = useState({ leaveType: 'SICK', startDate: '', endDate: '', reason: '', comments: '' });
+  const [leaveForm, setLeaveForm] = useState({ leaveType: 'SICK', startDate: '', endDate: '', totalDays: '', reason: '', comments: '' });
 
   const load = async () => {
     try {
@@ -61,6 +72,7 @@ export default function AttendancePage({ params }: { params: { domain: string } 
       setHistory(payload.history);
       setSummary(payload.summary);
       setLeaveRequests(payload.leaveRequests);
+      setLeaveBalances(payload.leaveBalances || []);
       setCanApproveLeave(payload.canApproveLeave);
     } catch {
       // ignore load errors for now
@@ -82,9 +94,21 @@ export default function AttendancePage({ params }: { params: { domain: string } 
   const submitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiClient.post(`/${params.domain}/attendance/leave`, leaveForm);
+      const selectedBalance = leaveBalances.find((balance) => balance.code === leaveForm.leaveType);
+      const requestPayload = {
+        ...leaveForm,
+        totalDays: Number(leaveForm.totalDays || (leaveForm.startDate && leaveForm.endDate ? Math.max(1, Math.round((new Date(leaveForm.endDate).getTime() - new Date(leaveForm.startDate).getTime()) / 86400000 + 1)) : 0)),
+        leaveType: leaveForm.leaveType,
+      };
+
+      if (selectedBalance && Number(requestPayload.totalDays) > selectedBalance.available_days) {
+        setMessage(`Insufficient ${selectedBalance.name} balance. Only ${selectedBalance.available_days} day(s) are available.`);
+        return;
+      }
+
+      await apiClient.post(`/${params.domain}/attendance/leave`, requestPayload);
       setMessage('Leave request submitted');
-      setLeaveForm({ leaveType: 'SICK', startDate: '', endDate: '', reason: '', comments: '' });
+      setLeaveForm({ leaveType: leaveBalances[0]?.code || 'SICK', startDate: '', endDate: '', totalDays: '', reason: '', comments: '' });
       load();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Leave request failed');
@@ -103,6 +127,17 @@ export default function AttendancePage({ params }: { params: { domain: string } 
 
   const timeline = today?.timeline_events || [];
   const isIntern = user?.role === 'INTERN';
+  const selectedBalance = leaveBalances.find((balance) => balance.code === leaveForm.leaveType) || null;
+  const defaultLeaveOptions = [
+    { code: 'SICK', name: 'Sick Leave' },
+    { code: 'CASUAL', name: 'Casual Leave' },
+    { code: 'WFH', name: 'WFH Leave' },
+    { code: 'FLEXI', name: 'Flexi Leave' },
+    { code: 'PAID', name: 'Paid Leave' },
+  ];
+  const leaveOptions = leaveBalances.length > 0
+    ? leaveBalances.map((balance) => ({ code: balance.code, name: balance.name }))
+    : defaultLeaveOptions;
 
   return (
     <DashboardLayout domain={params.domain}>
@@ -161,18 +196,77 @@ export default function AttendancePage({ params }: { params: { domain: string } 
             </div>
           </div>
 
-          <div className="card">
-            <h3 className="font-semibold mb-4">Submit Leave</h3>
-            <form onSubmit={submitLeave} className="space-y-3">
-              <input className="input-field" placeholder="Leave Type" value={leaveForm.leaveType} onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })} required />
-              <div className="grid gap-3 sm:grid-cols-2">
-                <input className="input-field" type="date" value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} required />
-                <input className="input-field" type="date" value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} required />
-              </div>
-              <textarea className="input-field" rows={3} placeholder="Reason" value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} required />
-              <textarea className="input-field" rows={2} placeholder="Additional comments" value={leaveForm.comments} onChange={(e) => setLeaveForm({ ...leaveForm, comments: e.target.value })} />
-              <button type="submit" className="btn-primary">Request Leave</button>
-            </form>
+          <div className="space-y-6">
+            <div className="card">
+              <h3 className="font-semibold mb-4">Leave Balance</h3>
+              {leaveBalances.length > 0 ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {leaveBalances.map((balance) => (
+                    <div key={balance.code} className="rounded-xl border border-slate-200 p-3 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <p className="font-medium">{balance.name}</p>
+                        <span className="rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-700">{balance.available_days} available</span>
+                      </div>
+                      <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-600">
+                        <div><span className="block text-slate-400">Allocated</span>{balance.allocated_days}</div>
+                        <div><span className="block text-slate-400">Used</span>{balance.approved_days}</div>
+                        <div><span className="block text-slate-400">Pending</span>{balance.pending_days}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-500">No leave balances configured yet.</p>
+              )}
+            </div>
+
+            <div className="card">
+              <h3 className="font-semibold mb-4">Submit Leave</h3>
+              <form onSubmit={submitLeave} className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-slate-700">Leave Type</label>
+                  <select
+                    className="input-field"
+                    value={leaveForm.leaveType}
+                    onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })}
+                    required
+                  >
+                    {leaveOptions.map((option) => (
+                      <option key={option.code} value={option.code}>{option.name}</option>
+                    ))}
+                  </select>
+                  {selectedBalance && (
+                    <p className="mt-1 text-xs text-slate-500">Available balance: {selectedBalance.available_days} day(s)</p>
+                  )}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-slate-700">Start Date</label>
+                    <input className="input-field" type="date" value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} required />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-slate-700">End Date</label>
+                    <input className="input-field" type="date" value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} required />
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-slate-700">Total Days</label>
+                  <input
+                    className="input-field"
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={leaveForm.totalDays}
+                    onChange={(e) => setLeaveForm({ ...leaveForm, totalDays: e.target.value })}
+                    placeholder={selectedBalance ? String(selectedBalance.available_days) : '1'}
+                    required
+                  />
+                </div>
+                <textarea className="input-field" rows={3} placeholder="Reason" value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} required />
+                <textarea className="input-field" rows={2} placeholder="Additional comments" value={leaveForm.comments} onChange={(e) => setLeaveForm({ ...leaveForm, comments: e.target.value })} />
+                <button type="submit" className="btn-primary">Request Leave</button>
+              </form>
+            </div>
           </div>
         </div>
       ) : (

@@ -24,6 +24,13 @@ const internSchema = Joi.object({
   directorUserId: Joi.string().uuid().allow(null),
   managerUserId: Joi.string().uuid().allow(null),
   teamLeadUserId: Joi.string().uuid().allow(null),
+  leaveConfig: Joi.array().items(
+    Joi.object({
+      code: Joi.string().required(),
+      enabled: Joi.boolean().default(true),
+      allocatedDays: Joi.number().min(0).default(0),
+    })
+  ).default([]),
 });
 
 router.use('/:domain/interns', authenticate, resolveTenant, requireSameTenant);
@@ -164,6 +171,42 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
           JSON.stringify(value.skills || []),
         ]
       );
+
+      const leaveTypeRows = await client.query(
+        `SELECT id, code, name, default_allocation_days FROM ${tenantTable(schema, 'leave_types')} WHERE is_enabled = true`
+      );
+
+      type LeaveConfigItem = {
+        code: string;
+        enabled?: boolean;
+        allocatedDays?: number;
+      };
+
+      const selectedConfigs: LeaveConfigItem[] = Array.isArray(value.leaveConfig) && value.leaveConfig.length > 0
+        ? value.leaveConfig as LeaveConfigItem[]
+        : leaveTypeRows.rows.map((row: { code: string; default_allocation_days: number | string | null }) => ({
+            code: row.code,
+            enabled: true,
+            allocatedDays: Number(row.default_allocation_days || 0),
+          }));
+
+      const selectedLeaves = new Map<string, number>(
+        selectedConfigs
+          .filter((item: LeaveConfigItem) => Boolean(item.enabled))
+          .map((item: LeaveConfigItem) => [String(item.code).toUpperCase(), Number(item.allocatedDays || 0)])
+      );
+
+      for (const leaveType of leaveTypeRows.rows) {
+        const allocatedDays = Number(selectedLeaves.get(String(leaveType.code).toUpperCase()) ?? 0);
+        if (allocatedDays <= 0) continue;
+
+        await client.query(
+          `INSERT INTO ${tenantTable(schema, 'leave_balances')} (user_id, leave_type_id, allocated_days, approved_days, pending_days)
+           VALUES ($1, $2, $3, 0, 0)
+           ON CONFLICT (user_id, leave_type_id) DO UPDATE SET allocated_days = EXCLUDED.allocated_days, updated_at = NOW()`,
+          [user.id, leaveType.id, allocatedDays]
+        );
+      }
 
       await saveInternReportingAssignment(schema, user.id, {
         vpUserId: value.vpUserId || null,

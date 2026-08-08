@@ -22,6 +22,14 @@ interface Team { id: string; name: string; department_id: string; }
 interface Department { id: string; name: string; }
 interface UserOption { id: string; first_name: string; last_name: string; role: string; email: string; }
 
+const DEFAULT_LEAVE_OPTIONS = [
+  { code: 'SICK', name: 'Sick Leave', defaultDays: 10 },
+  { code: 'CASUAL', name: 'Casual Leave', defaultDays: 5 },
+  { code: 'WFH', name: 'Work From Home', defaultDays: 10 },
+  { code: 'FLEXI', name: 'Flexi Leave', defaultDays: 5 },
+  { code: 'PAID', name: 'Paid Leave', defaultDays: 12 },
+];
+
 export default function InternsPage({ params }: { params: { domain: string } }) {
   const apiClient = useApi();
   const { user } = useAuth();
@@ -34,6 +42,14 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
   const [showForm, setShowForm] = useState(false);
   const [credentials, setCredentials] = useState<{ internId: string; temporaryPassword: string; portalUrl: string } | null>(null);
   const [form, setForm] = useState({ firstName: '', lastName: '', teamId: '', departmentId: '', internshipCycle: '2026-Q1', vpUserId: '', directorUserId: '', managerUserId: '', teamLeadUserId: '' });
+  const [leaveConfig, setLeaveConfig] = useState(
+    DEFAULT_LEAVE_OPTIONS.map((option) => ({
+      code: option.code,
+      name: option.name,
+      enabled: true,
+      allocatedDays: option.defaultDays,
+    }))
+  );
   const [processingId, setProcessingId] = useState<string | null>(null);
 
   const load = () => {
@@ -54,10 +70,21 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
         directorUserId: form.directorUserId || null,
         managerUserId: form.managerUserId || null,
         teamLeadUserId: form.teamLeadUserId || null,
+        leaveConfig: leaveConfig.map((item) => ({
+          code: item.code,
+          enabled: item.enabled,
+          allocatedDays: Number(item.allocatedDays || 0),
+        })),
       };
       const data = await apiClient.post<{ credentials: typeof credentials }>(`/${params.domain}/interns`, payload);
       setCredentials(data.credentials);
       setShowForm(false);
+      setLeaveConfig(DEFAULT_LEAVE_OPTIONS.map((option) => ({
+        code: option.code,
+        name: option.name,
+        enabled: true,
+        allocatedDays: option.defaultDays,
+      })));
       load();
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed');
@@ -129,6 +156,36 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
               {users.filter((u) => u.role === 'TEAM_LEAD').map((u) => <option key={u.id} value={u.id}>{u.first_name} {u.last_name}</option>)}
             </select>
           </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <h3 className="font-semibold mb-3">Leave Configuration</h3>
+            <div className="grid md:grid-cols-2 gap-3">
+              {leaveConfig.map((item) => (
+                <div key={item.code} className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-3">
+                  <input
+                    type="checkbox"
+                    checked={item.enabled}
+                    onChange={(e) => setLeaveConfig((current) => current.map((entry) => entry.code === item.code ? { ...entry, enabled: e.target.checked } : entry))}
+                    className="h-4 w-4"
+                  />
+                  <div className="flex-1">
+                    <p className="font-medium text-sm">{item.name}</p>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={item.allocatedDays}
+                    disabled={!item.enabled}
+                    onChange={(e) => setLeaveConfig((current) => current.map((entry) => entry.code === item.code ? { ...entry, allocatedDays: Number(e.target.value) || 0 } : entry))}
+                    className="w-24 rounded border border-slate-300 px-2 py-1 text-sm disabled:bg-slate-100"
+                  />
+                  <span className="text-xs text-slate-500">days</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
           <div className="flex gap-3">
             <button type="submit" className="btn-primary">Generate Credentials</button>
             <button type="button" onClick={() => setShowForm(false)} className="btn-secondary">Cancel</button>
