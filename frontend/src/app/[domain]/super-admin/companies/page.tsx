@@ -1,109 +1,233 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import {
-  SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton, SASearch,
+  SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge,
+  SAEmpty, SASkeleton, SASearch,
 } from '@/components/SuperAdminShell';
+import DocumentVerificationModal, {
+  type DocToVerify,
+  type ScanResult,
+} from '@/components/DocumentVerificationModal';
 import { useApi, useAuth } from '@/lib/auth-context';
 import {
-  Building2, Users, GraduationCap, CheckCircle2, FileText,
-  ExternalLink, AlertCircle, RefreshCw, Shield,
+  Building2, Users, CheckCircle2, AlertCircle,
+  FileText, Shield, RefreshCw, Eye,
 } from 'lucide-react';
 
+/* ================================================================
+   TYPES
+================================================================ */
 interface CompanyRow {
-  id: string; name: string; domain: string; companyCode?: string;
-  status: string; registrationDate: string; updatedAt: string;
-  employeeCount: number; internCount: number; totalUsers: number;
-}
-interface DocVersion {
-  id: string; version_number: number; file_name: string | null;
-  file_url: string; submitted_at: string; review_status: string;
-}
-interface CompanyDoc {
-  id: string; document_type: string; document_name: string;
-  is_required: boolean; status: string; latest_file_url: string | null;
-  latest_file_name: string | null; versions: DocVersion[];
-}
-interface ScanResult {
-  documentId: string;
-  expectedType: string;
-  detectedType: string;
-  classification: 'MATCH' | 'MISMATCH' | 'REVIEW_REQUIRED';
-  confidence: number;
-  ocrConfidence: number;
+  id: string;
+  name: string;
+  domain: string;
+  companyCode?: string;
   status: string;
-  message: string;
+  registrationDate: string;
+  updatedAt: string;
+  employeeCount: number;
+  internCount: number;
+  totalUsers: number;
+}
+
+interface CompanyDoc {
+  id: string;
+  document_type: string;
+  document_name: string;
+  is_required: boolean;
+  status: string;
+  latest_file_url: string | null;
+  latest_file_name: string | null;
+  latest_mime_type: string | null;
+  versions: {
+    id: string;
+    version_number: number;
+    file_name: string | null;
+    file_url: string;
+    submitted_at: string;
+    review_status: string;
+  }[];
 }
 
 interface DocReview {
-  company: { id: string; name: string; domain: string; companyCode: string; status: string };
+  company: {
+    id: string;
+    name: string;
+    domain: string;
+    companyCode: string;
+    status: string;
+  };
   documents: CompanyDoc[];
-  summary: { totalDocuments: number; requiredDocuments: number; verifiedRequiredDocuments: number; canApprove: boolean };
+  summary: {
+    totalDocuments: number;
+    requiredDocuments: number;
+    verifiedRequiredDocuments: number;
+    canApprove: boolean;
+  };
 }
 
+/* ================================================================
+   STATUS PROGRESS BAR (required docs verified)
+================================================================ */
+function DocProgress({ verified, total }: { verified: number; total: number }) {
+  const pct = total ? Math.round((verified / total) * 100) : 0;
+  const color = pct === 100 ? '#22c55e' : pct >= 50 ? '#f59e0b' : '#e11d48';
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+      <div style={{ flex: 1, height: 5, background: '#e2e8f0', borderRadius: 9999, overflow: 'hidden', minWidth: 60 }}>
+        <div style={{ height: '100%', width: `${pct}%`, background: color, borderRadius: 9999, transition: 'width 0.4s ease' }} />
+      </div>
+      <span style={{ fontSize: '0.72rem', fontWeight: 600, color, minWidth: 28 }}>{verified}/{total}</span>
+    </div>
+  );
+}
+
+/* ================================================================
+   DOCUMENT ROW CARD inside the review panel
+================================================================ */
+function DocRowCard({
+  doc,
+  onOpen,
+}: {
+  doc: CompanyDoc;
+  onOpen: (doc: CompanyDoc) => void;
+}) {
+  const statusColor: Record<string, string> = {
+    VERIFIED: '#15803d',
+    REJECTED: '#be123c',
+    SUBMITTED: '#1d4ed8',
+    UNDER_REVIEW: '#b45309',
+    REUPLOAD_REQUESTED: '#c2410c',
+    PENDING: '#475569',
+  };
+  const dotColor = statusColor[doc.status] ?? '#94a3b8';
+
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: '0.75rem',
+      padding: '0.75rem 1rem',
+      background: '#f8fafc',
+      border: '1px solid #e2e8f0',
+      borderRadius: '0.6rem',
+      transition: 'box-shadow 0.15s ease',
+    }}>
+      {/* status dot */}
+      <div style={{
+        width: 8, height: 8, borderRadius: '50%',
+        background: dotColor, flexShrink: 0,
+        boxShadow: `0 0 0 3px ${dotColor}22`,
+      }} />
+
+      {/* name + meta */}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <p style={{ margin: 0, fontWeight: 600, fontSize: '0.83rem', color: '#0f172a',
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {doc.document_name}
+        </p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.15rem' }}>
+          <SABadge status={doc.status} />
+          {doc.is_required
+            ? <span className="sa-badge required">Required</span>
+            : <span className="sa-badge optional">Optional</span>}
+        </div>
+      </div>
+
+      {/* open button */}
+      <button
+        className="sa-btn primary sm"
+        onClick={() => onOpen(doc)}
+        style={{ flexShrink: 0 }}
+      >
+        <Eye size={12} />
+        {doc.latest_file_url ? 'View & Verify' : 'Review'}
+      </button>
+    </div>
+  );
+}
+
+/* ================================================================
+   PAGE
+================================================================ */
 export default function PlatformCompaniesPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
   const api = useApi();
-  const [companies, setCompanies] = useState<CompanyRow[]>([]);
-  const [filtered, setFiltered] = useState<CompanyRow[]>([]);
-  const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
-  const [review, setReview] = useState<DocReview | null>(null);
-  const [scanResults, setScanResults] = useState<Record<string, ScanResult>>({});
-  const [loading, setLoading] = useState(true);
-  const [reviewLoading, setReviewLoading] = useState(false);
-  const [scanLoading, setScanLoading] = useState<Record<string, boolean>>({});
-  const [error, setError] = useState('');
-  const [msg, setMsg] = useState('');
 
+  /* companies list */
+  const [companies, setCompanies]   = useState<CompanyRow[]>([]);
+  const [filtered, setFiltered]     = useState<CompanyRow[]>([]);
+  const [search, setSearch]         = useState('');
+  const [loading, setLoading]       = useState(true);
+
+  /* selected company review */
+  const [selected, setSelected]     = useState<string | null>(null);
+  const [review, setReview]         = useState<DocReview | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+
+  /* modal */
+  const [modalDoc, setModalDoc]     = useState<CompanyDoc | null>(null);
+
+  /* messages */
+  const [error, setError]   = useState('');
+  const [msg, setMsg]       = useState('');
+
+  /* ── load companies ─────────────────────────────── */
   useEffect(() => {
     if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
     api.get<CompanyRow[]>('/platform/companies')
-      .then(d => { const list = d || []; setCompanies(list); setFiltered(list); if (list[0]) setSelected(list[0].domain); })
+      .then(d => {
+        const list = d ?? [];
+        setCompanies(list);
+        setFiltered(list);
+        if (list[0]) setSelected(list[0].domain);
+      })
       .catch(e => setError(e.message))
       .finally(() => setLoading(false));
   }, [token, user?.role, api]);
 
+  /* ── filter ─────────────────────────────────────── */
   useEffect(() => {
     const q = search.toLowerCase();
-    setFiltered(companies.filter(c => c.name.toLowerCase().includes(q) || c.domain.toLowerCase().includes(q)));
+    setFiltered(companies.filter(c =>
+      c.name.toLowerCase().includes(q) || c.domain.toLowerCase().includes(q)
+    ));
   }, [search, companies]);
 
+  /* ── load review when selection changes ─────────── */
   useEffect(() => {
     if (!selected) { setReview(null); return; }
     setReviewLoading(true);
     api.get<DocReview>(`/company/${selected}/documents`)
-      .then(setReview).catch(e => setMsg(e.message)).finally(() => setReviewLoading(false));
+      .then(setReview)
+      .catch(e => setMsg(e.message))
+      .finally(() => setReviewLoading(false));
   }, [selected, api]);
 
-  const scanDocument = async (docId: string) => {
+  /* ── scan handler (passed to modal) ─────────────── */
+  const handleScan = useCallback(async (docId: string): Promise<ScanResult> => {
+    if (!selected) throw new Error('No company selected');
+    return api.post<ScanResult>(`/company/${selected}/documents/${docId}/scan`, {});
+  }, [selected, api]);
+
+  /* ── verify handler (passed to modal) ───────────── */
+  const handleVerify = useCallback(async (
+    docId: string,
+    status: 'VERIFIED' | 'REJECTED' | 'REUPLOAD_REQUESTED',
+    notes?: string,
+  ) => {
     if (!selected) return;
+    await api.patch(`/company/${selected}/documents/${docId}/status`, {
+      status,
+      reviewNotes: notes ?? (status === 'VERIFIED' ? 'Document verified.' : 'Document requires attention.'),
+    });
+    setMsg(`Document ${status.toLowerCase().replace(/_/g, ' ')}.`);
+    /* refresh review panel */
+    const fresh = await api.get<DocReview>(`/company/${selected}/documents`);
+    setReview(fresh);
+  }, [selected, api]);
 
-    setScanLoading(prev => ({ ...prev, [docId]: true }));
-    try {
-      const result = await api.post<ScanResult>(`/company/${selected}/documents/${docId}/scan`, {});
-      setScanResults(prev => ({ ...prev, [docId]: result }));
-      setMsg(`Scan complete: ${result.classification}.`);
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Scan failed');
-    } finally {
-      setScanLoading(prev => ({ ...prev, [docId]: false }));
-    }
-  };
-
-  const updateDoc = async (docId: string, status: 'VERIFIED' | 'REJECTED' | 'REUPLOAD_REQUESTED') => {
-    if (!selected) return;
-    try {
-      await api.patch(`/company/${selected}/documents/${docId}/status`, {
-        status, reviewNotes: status === 'VERIFIED' ? 'Document verified.' : 'Document requires attention.',
-      });
-      setMsg('Document status updated.');
-      const r = await api.get<DocReview>(`/company/${selected}/documents`);
-      setReview(r);
-    } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); }
-  };
-
+  /* ── activate company ────────────────────────────── */
   const activateCompany = async () => {
     if (!selected) return;
     try {
@@ -113,58 +237,83 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
         api.get<DocReview>(`/company/${selected}/documents`),
         api.get<CompanyRow[]>('/platform/companies'),
       ]);
-      setReview(r); setCompanies(list || []);
+      setReview(r);
+      setCompanies(list ?? []);
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); }
   };
 
-  const total = companies.length;
-  const active = companies.filter(c => c.status === 'ACTIVE').length;
-  const pending = companies.filter(c => c.status === 'PENDING').length;
+  /* ── derived stats ───────────────────────────────── */
+  const total    = companies.length;
+  const active   = companies.filter(c => c.status === 'ACTIVE').length;
+  const pending  = companies.filter(c => c.status === 'PENDING').length;
   const totalEmp = companies.reduce((s, c) => s + (c.employeeCount || 0), 0);
+
+  /* ── open doc in modal ───────────────────────────── */
+  const openModal = (doc: CompanyDoc) => setModalDoc(doc);
+  const closeModal = () => setModalDoc(null);
 
   return (
     <DashboardLayout domain={params.domain}>
       <SAPage>
-        <SAPageHeader icon={<Building2 size={18} />} iconColor="blue"
-          title="Companies" subtitle="Review onboarding requests, verify documents, and manage company access.">
-          <div className="sa-stat-label" style={{ color: '#64748b' }}>{total} total companies</div>
+        <SAPageHeader
+          icon={<Building2 size={18} />}
+          iconColor="blue"
+          title="Companies"
+          subtitle="Review onboarding requests, verify KYC documents, and manage company access."
+        >
+          <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>
+            {total} total companies
+          </span>
         </SAPageHeader>
 
         {error && <SAAlert type="error">{error}</SAAlert>}
-        {msg && <SAAlert type="success">{msg}</SAAlert>}
+        {msg   && <SAAlert type="success">{msg}</SAAlert>}
 
+        {/* ── stat cards ── */}
         <div className="sa-stats-row">
-          <SAStatCard icon={<Building2 size={16} />} iconColor="blue" value={total} label="Total Companies" />
-          <SAStatCard icon={<CheckCircle2 size={16} />} iconColor="emerald" value={active} label="Active" />
-          <SAStatCard icon={<AlertCircle size={16} />} iconColor="amber" value={pending} label="Pending Review" />
-          <SAStatCard icon={<Users size={16} />} iconColor="violet" value={totalEmp} label="Total Employees" />
+          <SAStatCard icon={<Building2 size={16} />}    iconColor="blue"    value={total}    label="Total Companies" />
+          <SAStatCard icon={<CheckCircle2 size={16} />} iconColor="emerald" value={active}   label="Active" />
+          <SAStatCard icon={<AlertCircle size={16} />}  iconColor="amber"   value={pending}  label="Pending Review" />
+          <SAStatCard icon={<Users size={16} />}        iconColor="violet"  value={totalEmp} label="Total Employees" />
         </div>
 
         {loading ? (
           <SACard><SASkeleton rows={6} /></SACard>
         ) : (
           <div className="sa-split">
-            {/* company list */}
-            <SACard title="All Companies" subtitle="Click a row to review its documents"
+
+            {/* ── LEFT: company table ── */}
+            <SACard
+              title="All Companies"
+              subtitle="Click a row to load its document checklist"
               actions={<SASearch value={search} onChange={setSearch} placeholder="Search companies…" />}
-              flush>
+              flush
+            >
               <div className="sa-table-wrap">
                 <table className="sa-table">
                   <thead>
                     <tr>
-                      <th>Company</th><th>Status</th><th>Employees</th>
-                      <th>Interns</th><th>Registered</th>
+                      <th>Company</th>
+                      <th>Status</th>
+                      <th>Employees</th>
+                      <th>Interns</th>
+                      <th>Registered</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filtered.length === 0 ? (
-                      <tr><td colSpan={5}>
-                        <SAEmpty icon={<Building2 size={20} />} title="No companies found" />
-                      </td></tr>
+                      <tr>
+                        <td colSpan={5}>
+                          <SAEmpty icon={<Building2 size={20} />} title="No companies found" />
+                        </td>
+                      </tr>
                     ) : filtered.map(co => (
-                      <tr key={co.id} className={selected === co.domain ? 'selected' : ''}
+                      <tr
+                        key={co.id}
+                        className={selected === co.domain ? 'selected' : ''}
                         onClick={() => setSelected(co.domain)}
-                        style={{ cursor: 'pointer' }}>
+                        style={{ cursor: 'pointer' }}
+                      >
                         <td>
                           <strong>{co.name}</strong>
                           <div className="muted">{co.domain}</div>
@@ -172,7 +321,11 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
                         <td><SABadge status={co.status} /></td>
                         <td>{co.employeeCount}</td>
                         <td>{co.internCount}</td>
-                        <td><span className="muted">{new Date(co.registrationDate).toLocaleDateString()}</span></td>
+                        <td>
+                          <span className="muted">
+                            {new Date(co.registrationDate).toLocaleDateString()}
+                          </span>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -180,102 +333,134 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
               </div>
             </SACard>
 
-            {/* document review panel */}
+            {/* ── RIGHT: document review panel ── */}
             <SACard
-              title="Document Review"
+              title="KYC Document Review"
               subtitle={review ? review.company.name : 'Select a company'}
               actions={review ? (
-                <button className="sa-btn emerald sm"
-                  disabled={!review.summary.canApprove} onClick={activateCompany}>
+                <button
+                  className="sa-btn emerald sm"
+                  disabled={!review.summary.canApprove}
+                  onClick={activateCompany}
+                  title={review.summary.canApprove ? 'All required docs verified' : 'Verify all required docs first'}
+                >
                   <Shield size={12} /> Activate
                 </button>
-              ) : undefined}>
+              ) : undefined}
+            >
               {reviewLoading ? (
-                <SASkeleton rows={4} />
+                <SASkeleton rows={5} />
               ) : !review ? (
-                <SAEmpty icon={<FileText size={20} />} title="No company selected"
-                  sub="Click a company in the table to load its documents." />
+                <SAEmpty
+                  icon={<FileText size={20} />}
+                  title="No company selected"
+                  sub="Click any row in the table to load its document checklist."
+                />
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                  {/* summary pills */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.6rem' }}>
+
+                  {/* summary strip */}
+                  <div style={{
+                    display: 'grid', gridTemplateColumns: '1fr 1fr 1fr',
+                    gap: '0.6rem',
+                  }}>
                     {[
-                      { label: 'Total', val: review.summary.totalDocuments },
-                      { label: 'Required', val: review.summary.requiredDocuments },
-                      { label: 'Verified', val: review.summary.verifiedRequiredDocuments },
+                      { label: 'Total Docs',  val: review.summary.totalDocuments },
+                      { label: 'Required',    val: review.summary.requiredDocuments },
+                      { label: 'Verified',    val: review.summary.verifiedRequiredDocuments },
                     ].map(s => (
-                      <div key={s.label} style={{ textAlign: 'center', padding: '0.6rem', background: '#f8fafc',
-                        border: '1px solid #e2e8f0', borderRadius: '0.5rem' }}>
-                        <p style={{ margin: 0, fontSize: '1.2rem', fontWeight: 700, color: '#0f172a' }}>{s.val}</p>
-                        <p style={{ margin: 0, fontSize: '0.68rem', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{s.label}</p>
+                      <div key={s.label} style={{
+                        textAlign: 'center', padding: '0.65rem 0.5rem',
+                        background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '0.55rem',
+                      }}>
+                        <p style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: '#0f172a', lineHeight: 1 }}>
+                          {s.val}
+                        </p>
+                        <p style={{ margin: '0.2rem 0 0', fontSize: '0.65rem', fontWeight: 600,
+                          textTransform: 'uppercase', letterSpacing: '0.06em', color: '#64748b' }}>
+                          {s.label}
+                        </p>
                       </div>
                     ))}
                   </div>
 
-                  {/* document cards */}
-                  {review.documents.map(doc => (
-                    <div key={doc.id} style={{ border: '1px solid #e2e8f0', borderRadius: '0.65rem', overflow: 'hidden' }}>
-                      <div style={{ padding: '0.75rem 1rem', background: '#f8fafc',
-                        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        <div>
-                          <p style={{ margin: 0, fontWeight: 600, fontSize: '0.84rem', color: '#0f172a' }}>{doc.document_name}</p>
-                          <p style={{ margin: 0, fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{doc.document_type}</p>
-                        </div>
-                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                          <SABadge status={doc.status} />
-                          {doc.is_required
-                            ? <span className="sa-badge required">Required</span>
-                            : <span className="sa-badge optional">Optional</span>}
-                        </div>
-                      </div>
-                      <div style={{ padding: '0.75rem 1rem' }}>
-                        {doc.latest_file_url ? (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
-                            <a href={doc.latest_file_url} target="_blank" rel="noreferrer"
-                              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-                                fontSize: '0.78rem', color: '#2563eb', textDecoration: 'none' }}>
-                              <ExternalLink size={12} /> {doc.latest_file_name || 'View document'}
-                            </a>
-                            <span className="muted">|</span>
-                            <iframe src={doc.latest_file_url} title={doc.document_name}
-                              style={{ width: '100%', maxWidth: '280px', height: '160px', border: '1px solid #cbd5e1', borderRadius: '0.45rem' }} />
-                          </div>
-                        ) : (
-                          <p style={{ fontSize: '0.78rem', color: '#94a3b8', marginBottom: '0.6rem' }}>No file uploaded yet</p>
-                        )}
-
-                        {scanResults[doc.id] && (
-                          <div style={{ marginBottom: '0.7rem', padding: '0.7rem', background: '#f8fafc', borderRadius: '0.55rem', border: '1px solid #cbd5e1' }}>
-                            <p style={{ margin: '0 0 0.2rem', fontWeight: 700, fontSize: '0.78rem', color: '#0f172a' }}>
-                              Scan result: {scanResults[doc.id].classification}
-                            </p>
-                            <p style={{ margin: 0, fontSize: '0.72rem', color: '#475569' }}>
-                              Expected: {scanResults[doc.id].expectedType} · Confidence {Math.round(scanResults[doc.id].confidence * 100)}%
-                            </p>
-                          </div>
-                        )}
-
-                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                          <button className="sa-btn blue sm" onClick={() => scanDocument(doc.id)} disabled={!!scanLoading[doc.id]}>
-                            <RefreshCw size={11} /> {scanLoading[doc.id] ? 'Scanning…' : 'Scan & Verify'}
-                          </button>
-                          <button className="sa-btn emerald sm" onClick={() => updateDoc(doc.id, 'VERIFIED')}>
-                            <CheckCircle2 size={11} /> Verify
-                          </button>
-                          <button className="sa-btn red sm" onClick={() => updateDoc(doc.id, 'REJECTED')}>Reject</button>
-                          <button className="sa-btn amber sm" onClick={() => updateDoc(doc.id, 'REUPLOAD_REQUESTED')}>
-                            <RefreshCw size={11} /> Re-upload
-                          </button>
-                        </div>
-                      </div>
+                  {/* required docs progress bar */}
+                  <div style={{ padding: '0.6rem 0.75rem', background: '#f8fafc',
+                    border: '1px solid #e2e8f0', borderRadius: '0.55rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between',
+                      marginBottom: '0.4rem', fontSize: '0.72rem', fontWeight: 600, color: '#64748b' }}>
+                      <span>Required documents verified</span>
+                      <span style={{
+                        color: review.summary.canApprove ? '#15803d' : '#b45309',
+                        fontWeight: 700,
+                      }}>
+                        {review.summary.canApprove ? '✓ Ready to activate' : 'Pending verification'}
+                      </span>
                     </div>
-                  ))}
+                    <DocProgress
+                      verified={review.summary.verifiedRequiredDocuments}
+                      total={review.summary.requiredDocuments}
+                    />
+                  </div>
+
+                  {/* document list */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                    {/* Required docs first */}
+                    {[
+                      ...review.documents.filter(d => d.is_required),
+                      ...review.documents.filter(d => !d.is_required),
+                    ].map(doc => (
+                      <DocRowCard key={doc.id} doc={doc} onOpen={openModal} />
+                    ))}
+                  </div>
+
+                  {/* activate CTA if ready */}
+                  {review.summary.canApprove && (
+                    <div style={{
+                      padding: '0.85rem 1rem',
+                      background: '#f0fdf4', border: '1.5px solid #86efac',
+                      borderRadius: '0.65rem', display: 'flex',
+                      alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem',
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#15803d' }}>
+                        <CheckCircle2 size={16} />
+                        <p style={{ margin: 0, fontSize: '0.82rem', fontWeight: 600 }}>
+                          All required documents verified
+                        </p>
+                      </div>
+                      <button className="sa-btn emerald sm" onClick={activateCompany}>
+                        <Shield size={12} /> Activate Company
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </SACard>
           </div>
         )}
       </SAPage>
+
+      {/* ── DOCUMENT VERIFICATION MODAL ── */}
+      {modalDoc && review && (
+        <DocumentVerificationModal
+          doc={modalDoc as unknown as DocToVerify}
+          companyName={review.company.name}
+          domain={selected ?? ''}
+          onClose={closeModal}
+          onScan={handleScan}
+          onVerify={async (docId, status, notes) => {
+            await handleVerify(docId, status, notes);
+            /* update the open modal doc's status in the review list so
+               the dot colour reflects the change without closing */
+            setReview(prev => prev ? {
+              ...prev,
+              documents: prev.documents.map(d =>
+                d.id === docId ? { ...d, status } : d
+              ),
+            } : prev);
+          }}
+        />
+      )}
     </DashboardLayout>
   );
 }
