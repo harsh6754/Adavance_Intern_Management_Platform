@@ -1,510 +1,654 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useState, useCallback } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import { ArrowLeft, ArrowRight, Building2, Check, Clock3, FileCheck2, PenLine, ShieldCheck } from 'lucide-react';
+import { useToast } from '@/components/Toast';
+import {
+  ArrowLeft, ArrowRight, Building2, Check, ShieldCheck,
+  Eye, EyeOff, AlertCircle, CheckCircle2,
+  FileText, PenLine, Upload, Clock3,
+} from 'lucide-react';
 
-const steps = [
-  'Basic Details',
-  'Company Details',
-  'Documentation',
-  'Acknowledgement',
-  'Digital Signature',
-  'Preview',
-  'Save & Submit',
+/* ================================================================
+   CONSTANTS
+================================================================ */
+const STEPS = [
+  'Basic Details', 'Company Details', 'Documents',
+  'Acknowledgement', 'Signature', 'Preview', 'Submit',
 ];
 
-const requiredDocuments = [
+const REQUIRED_DOCS = [
   { key: 'businessRegistrationCertificate', label: 'Business Registration Certificate' },
-  { key: 'gstCertificate', label: 'GST Certificate' },
-  { key: 'panCard', label: 'PAN Card' },
-  { key: 'bankAccountProof', label: 'Bank Account Proof' },
-  { key: 'authorizedSignatoryId', label: 'Authorized Signatory ID' },
+  { key: 'gstCertificate',                  label: 'GST Certificate'                   },
+  { key: 'panCard',                          label: 'PAN Card'                          },
+  { key: 'bankAccountProof',                 label: 'Bank Account Proof'               },
+  { key: 'authorizedSignatoryId',            label: 'Authorized Signatory ID'          },
 ];
 
-const initialForm = {
-  name: '',
-  domain: '',
-  companyType: 'Enterprise',
-  email: '',
-  password: '',
-  hrName: '',
-  hrEmail: '',
-  hrPhone: '',
-  adminFirstName: '',
-  adminLastName: '',
-  legalName: '',
-  registrationNumber: '',
-  gstNumber: '',
-  phone: '',
-  address: '',
-  city: '',
-  state: '',
-  country: 'India',
-  postalCode: '',
-  website: '',
+/* ================================================================
+   TYPES & INITIAL STATE
+================================================================ */
+const INIT = {
+  name: '', domain: '', companyType: 'Enterprise',
+  email: '', password: '',
+  adminFirstName: '', adminLastName: '',
+  hrName: '', hrEmail: '', hrPhone: '',
+  legalName: '', registrationNumber: '', gstNumber: '',
+  phone: '', address: '', city: '', state: '',
+  country: 'India', postalCode: '', website: '',
   documents: {
     businessRegistrationCertificate: '',
-    gstCertificate: '',
-    panCard: '',
-    bankAccountProof: '',
-    authorizedSignatoryId: '',
-    addressProof: '',
-    tradeLicense: '',
+    gstCertificate: '', panCard: '',
+    bankAccountProof: '', authorizedSignatoryId: '',
+    addressProof: '', tradeLicense: '',
   },
   acknowledgements: {
-    termsAccepted: false,
-    dataConfirmed: false,
-    onboardingApproved: false,
+    termsAccepted: false, dataConfirmed: false, onboardingApproved: false,
   },
   signatureName: '',
 };
+type FormState  = typeof INIT;
+type DocKey     = keyof FormState['documents'];
+type AckKey     = keyof FormState['acknowledgements'];
+type FieldErrors = Partial<Record<string, string>>;
 
+/* ================================================================
+   VALIDATION
+================================================================ */
+function validateStep(step: number, form: FormState): FieldErrors {
+  const errs: FieldErrors = {};
+  const req = (k: string, v: string, label: string) => { if (!v.trim()) errs[k] = `${label} is required.`; };
+  const emailFmt = (k: string, v: string, label: string) => {
+    if (!v.trim()) { errs[k] = `${label} is required.`; return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) errs[k] = `Enter a valid ${label}.`;
+  };
+
+  if (step === 0) {
+    req('name', form.name, 'Company name');
+    if (!form.domain.trim())                           errs.domain = 'Portal domain is required.';
+    else if (!/^[a-z0-9-]+$/.test(form.domain))       errs.domain = 'Only lowercase letters, numbers and hyphens.';
+    emailFmt('email', form.email, 'company email');
+    if (!form.password)                                errs.password = 'Password is required.';
+    else if (form.password.length < 8)                 errs.password = 'Password must be at least 8 characters.';
+    req('adminFirstName', form.adminFirstName, 'First name');
+    req('adminLastName',  form.adminLastName,  'Last name');
+    if (form.hrEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.hrEmail)) errs.hrEmail = 'Enter a valid HR email.';
+  }
+  if (step === 1) {
+    req('legalName', form.legalName, 'Legal company name');
+    req('registrationNumber', form.registrationNumber, 'Registration number');
+    req('address', form.address, 'Registered address');
+    req('city', form.city, 'City');
+    req('state', form.state, 'State');
+    req('country', form.country, 'Country');
+    if (form.website && !/^https?:\/\/.+/.test(form.website)) errs.website = 'Website must start with http:// or https://';
+  }
+  if (step === 2) {
+    REQUIRED_DOCS.forEach(({ key, label }) => {
+      if (!form.documents[key as DocKey]?.trim()) errs[`doc_${key}`] = `${label} is required.`;
+    });
+  }
+  if (step === 3) {
+    if (!form.acknowledgements.termsAccepted)     errs.termsAccepted     = 'You must accept the terms.';
+    if (!form.acknowledgements.dataConfirmed)     errs.dataConfirmed     = 'You must confirm the data.';
+    if (!form.acknowledgements.onboardingApproved) errs.onboardingApproved = 'You must authorise the review.';
+  }
+  if (step === 4) req('signatureName', form.signatureName, 'Signatory name');
+  return errs;
+}
+
+/* ================================================================
+   PASSWORD STRENGTH
+================================================================ */
+function pwStrength(pw: string) {
+  if (!pw) return { level: 0, label: '', color: '' };
+  let s = 0;
+  if (pw.length >= 8) s++;
+  if (pw.length >= 12) s++;
+  if (/[A-Z]/.test(pw)) s++;
+  if (/[0-9]/.test(pw)) s++;
+  if (/[^A-Za-z0-9]/.test(pw)) s++;
+  if (s <= 1) return { level: 1, label: 'Weak',   color: '#ef4444' };
+  if (s <= 3) return { level: 2, label: 'Fair',   color: '#f59e0b' };
+  if (s === 4) return { level: 3, label: 'Good',  color: '#3b82f6' };
+  return              { level: 4, label: 'Strong', color: '#22c55e' };
+}
+
+/* ================================================================
+   SHARED UI HELPERS
+================================================================ */
+function FieldWrap({ label, required, error, hint, span2, children }: {
+  label: string; required?: boolean; error?: string;
+  hint?: string; span2?: boolean; children: React.ReactNode;
+}) {
+  return (
+    <div className={`reg-field${error ? ' reg-field--err' : ''}${span2 ? ' reg-field--span2' : ''}`}>
+      <label className="reg-label">
+        {label}{required && <span className="reg-required">*</span>}
+      </label>
+      {children}
+      {hint && !error && <p className="reg-hint">{hint}</p>}
+      {error && <p className="reg-field-err"><AlertCircle size={11} />{error}</p>}
+    </div>
+  );
+}
+
+/* ================================================================
+   MAIN PAGE COMPONENT
+================================================================ */
 export default function RegisterPage() {
-  const [form, setForm] = useState(initialForm);
-  const [step, setStep] = useState(0);
-  const [error, setError] = useState('');
+  const { addToast } = useToast();
+  const [form, setForm]     = useState<FormState>(INIT);
+  const [step, setStep]     = useState(0);
+  const [errs, setErrs]     = useState<FieldErrors>({});
   const [loading, setLoading] = useState(false);
-  const [success, setSuccess] = useState<{ message: string; domain: string } | null>(null);
+  const [showPw, setShowPw]   = useState(false);
+  const [success, setSuccess] = useState(false);
 
-  const currentStep = step + 1;
-  const progress = (currentStep / steps.length) * 100;
+  const set = useCallback((k: keyof FormState, v: string) =>
+    setForm(f => ({ ...f, [k]: v })), []);
 
-  const update = (field: string, value: string) => setForm((f) => ({ ...f, [field]: value }));
+  const setDoc = useCallback((k: DocKey, v: string) =>
+    setForm(f => ({ ...f, documents: { ...f.documents, [k]: v } })), []);
 
-  const updateDocument = (documentKey: string, value: string) => {
-    setForm((f) => ({
-      ...f,
-      documents: {
-        ...f.documents,
-        [documentKey]: value,
-      },
-    }));
-  };
+  const setAck = useCallback((k: AckKey, v: boolean) =>
+    setForm(f => ({ ...f, acknowledgements: { ...f.acknowledgements, [k]: v } })), []);
 
-  const handleDocumentFileUpload = (documentKey: string, file: File | null) => {
+  const readFile = (k: DocKey, file: File | null) => {
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const value = typeof reader.result === 'string' ? reader.result : '';
-      updateDocument(documentKey, value);
-    };
-    reader.readAsDataURL(file);
+    const r = new FileReader();
+    r.onload = () => setDoc(k, typeof r.result === 'string' ? r.result : '');
+    r.readAsDataURL(file);
   };
 
-  const updateAcknowledgement = (key: keyof typeof initialForm.acknowledgements, value: boolean) => {
-    setForm((f) => ({
-      ...f,
-      acknowledgements: {
-        ...f.acknowledgements,
-        [key]: value,
-      },
-    }));
-  };
-
-  const validateStep = () => {
-    const basicRequired = form.name && form.domain && form.email && form.password && form.adminFirstName && form.adminLastName;
-    const companyRequired = form.legalName && form.registrationNumber && form.address && form.city && form.state && form.country;
-    const docsRequired = requiredDocuments.every((doc) => !!form.documents[doc.key as keyof typeof form.documents]);
-
-    switch (step) {
-      case 0:
-        if (!basicRequired) {
-          setError('Please complete all required basic details before continuing.');
-          return false;
-        }
-        break;
-      case 1:
-        if (!companyRequired) {
-          setError('Please complete the company information fields before proceeding.');
-          return false;
-        }
-        break;
-      case 2:
-        if (!docsRequired) {
-          setError('Please upload or provide URLs for all required documents before continuing.');
-          return false;
-        }
-        break;
-      case 3:
-        if (!form.acknowledgements.termsAccepted || !form.acknowledgements.dataConfirmed || !form.acknowledgements.onboardingApproved) {
-          setError('Please accept all acknowledgements before moving ahead.');
-          return false;
-        }
-        break;
-      case 4:
-        if (!form.signatureName.trim()) {
-          setError('Please enter the authorized signatory name for the digital signature.');
-          return false;
-        }
-        break;
-      default:
-        break;
+  const goNext = () => {
+    const e = validateStep(step, form);
+    setErrs(e);
+    if (Object.keys(e).length) {
+      addToast({ type: 'error', title: 'Please fix the errors before continuing.' });
+      return;
     }
-
-    setError('');
-    return true;
+    addToast({
+      type: 'success',
+      title: `Step ${step + 1} complete`,
+      message: STEPS[step + 1] ? `Next: ${STEPS[step + 1]}` : undefined,
+    });
+    setStep(s => s + 1);
+    setErrs({});
   };
 
-  const nextStep = () => {
-    if (!validateStep()) return;
-    setStep((prev) => Math.min(prev + 1, steps.length - 1));
-  };
-
-  const prevStep = () => setStep((prev) => Math.max(prev - 1, 0));
+  const goPrev = () => { setStep(s => Math.max(s - 1, 0)); setErrs({}); };
 
   const handleSubmit = async () => {
-    if (!validateStep()) return;
-
-    setError('');
+    const e = validateStep(step, form);
+    setErrs(e);
+    if (Object.keys(e).length) {
+      addToast({ type: 'error', title: 'Please fix validation errors.' });
+      return;
+    }
     setLoading(true);
-
     try {
-      await api<{ message: string; requiresApproval: boolean; company: { domain: string; portalUrl?: string } }>('/company/register', {
+      await api('/company/register', {
         method: 'POST',
         body: {
           ...form,
           companyDetails: {
-            legalName: form.legalName,
-            registrationNumber: form.registrationNumber,
-            gstNumber: form.gstNumber,
-            phone: form.phone,
-            address: form.address,
-            city: form.city,
-            state: form.state,
-            country: form.country,
-            postalCode: form.postalCode,
-            website: form.website,
+            legalName: form.legalName, registrationNumber: form.registrationNumber,
+            gstNumber: form.gstNumber, phone: form.phone, address: form.address,
+            city: form.city, state: form.state, country: form.country,
+            postalCode: form.postalCode, website: form.website,
           },
-          digitalSignature: {
-            fullName: form.signatureName,
-            signedAt: new Date().toISOString(),
-          },
+          digitalSignature: { fullName: form.signatureName, signedAt: new Date().toISOString() },
         },
       });
-
-      setSuccess({
-        message: 'Your registration request has been submitted for platform admin review.',
-        domain: form.domain,
-      });
+      addToast({ type: 'success', title: 'Registration submitted!', message: 'Awaiting platform admin approval.', duration: 7000 });
+      setSuccess(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed');
+      addToast({ type: 'error', title: 'Registration failed', message: err instanceof Error ? err.message : 'Please try again.' });
     } finally {
       setLoading(false);
     }
   };
 
-  const renderStepContent = () => {
-    switch (step) {
-      case 0:
-        return (
-          <div className="space-y-4 md:grid md:grid-cols-2 md:gap-4">
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-sm font-medium text-slate-700">Company Name *</label>
-              <input className="input-field" value={form.name} onChange={(e) => update('name', e.target.value)} placeholder="Acme Innovations" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Portal Domain *</label>
-              <input className="input-field" value={form.domain} onChange={(e) => update('domain', e.target.value)} placeholder="acme" />
-              <p className="mt-1 text-xs text-slate-500">portal.com/{form.domain || 'your-domain'}</p>
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Company Type</label>
-              <select className="input-field" value={form.companyType} onChange={(e) => update('companyType', e.target.value)}>
-                <option>Enterprise</option>
-                <option>Startup</option>
-                <option>University</option>
-                <option>Government</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Company Email *</label>
-              <input type="email" className="input-field" value={form.email} onChange={(e) => update('email', e.target.value)} placeholder="hello@company.com" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Admin Password *</label>
-              <input type="password" className="input-field" value={form.password} onChange={(e) => update('password', e.target.value)} minLength={8} placeholder="Minimum 8 characters" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Admin First Name *</label>
-              <input className="input-field" value={form.adminFirstName} onChange={(e) => update('adminFirstName', e.target.value)} placeholder="John" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Admin Last Name *</label>
-              <input className="input-field" value={form.adminLastName} onChange={(e) => update('adminLastName', e.target.value)} placeholder="Doe" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">HR Name</label>
-              <input className="input-field" value={form.hrName} onChange={(e) => update('hrName', e.target.value)} placeholder="HR Manager" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">HR Email</label>
-              <input type="email" className="input-field" value={form.hrEmail} onChange={(e) => update('hrEmail', e.target.value)} placeholder="hr@company.com" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">HR Phone</label>
-              <input className="input-field" value={form.hrPhone} onChange={(e) => update('hrPhone', e.target.value)} placeholder="+91 98765 43210" />
-            </div>
-          </div>
-        );
-      case 1:
-        return (
-          <div className="space-y-4 md:grid md:grid-cols-2 md:gap-4">
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-sm font-medium text-slate-700">Legal Company Name *</label>
-              <input className="input-field" value={form.legalName} onChange={(e) => update('legalName', e.target.value)} placeholder="Acme Innovations Private Limited" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Registration Number *</label>
-              <input className="input-field" value={form.registrationNumber} onChange={(e) => update('registrationNumber', e.target.value)} placeholder="U74999DL2024PTC123456" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">GST Number</label>
-              <input className="input-field" value={form.gstNumber} onChange={(e) => update('gstNumber', e.target.value)} placeholder="27ABCDE1234F1Z5" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Primary Phone</label>
-              <input className="input-field" value={form.phone} onChange={(e) => update('phone', e.target.value)} placeholder="+91 99999 99999" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Website</label>
-              <input className="input-field" value={form.website} onChange={(e) => update('website', e.target.value)} placeholder="https://example.com" />
-            </div>
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-sm font-medium text-slate-700">Registered Address *</label>
-              <textarea className="input-field min-h-[110px]" value={form.address} onChange={(e) => update('address', e.target.value)} placeholder="Plot 17, Sector 18, Gurgaon" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">City *</label>
-              <input className="input-field" value={form.city} onChange={(e) => update('city', e.target.value)} placeholder="Gurugram" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">State *</label>
-              <input className="input-field" value={form.state} onChange={(e) => update('state', e.target.value)} placeholder="Haryana" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Country *</label>
-              <input className="input-field" value={form.country} onChange={(e) => update('country', e.target.value)} placeholder="India" />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Postal Code</label>
-              <input className="input-field" value={form.postalCode} onChange={(e) => update('postalCode', e.target.value)} placeholder="122001" />
-            </div>
-          </div>
-        );
-      case 2:
-        return (
-          <div className="space-y-4">
-            {requiredDocuments.map((doc) => (
-              <div key={doc.key} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block font-medium text-slate-800">{doc.label} *</label>
-                <div className="space-y-3">
-                  <input
-                    type="file"
-                    accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
-                    className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-600 file:px-3 file:py-2 file:text-sm file:font-medium file:text-white"
-                    onChange={(e) => handleDocumentFileUpload(doc.key, e.target.files?.[0] ?? null)}
-                  />
-                  <input
-                    className="input-field"
-                    value={form.documents[doc.key as keyof typeof form.documents]}
-                    onChange={(e) => updateDocument(doc.key, e.target.value)}
-                    placeholder="Or paste document URL / data URL"
-                  />
-                </div>
-              </div>
-            ))}
+  const strength = pwStrength(form.password);
+  const progress = ((step + 1) / STEPS.length) * 100;
 
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-4">
-              <p className="font-medium text-slate-800">Optional documents</p>
-              <div className="mt-3 space-y-3">
-                <input type="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-200 file:px-3 file:py-2 file:text-sm file:font-medium file:text-slate-700" onChange={(e) => handleDocumentFileUpload('addressProof', e.target.files?.[0] ?? null)} />
-                <input className="input-field" value={form.documents.addressProof} onChange={(e) => updateDocument('addressProof', e.target.value)} placeholder="Address Proof URL / Data URL" />
-                <input type="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-200 file:px-3 file:py-2 file:text-sm file:font-medium file:text-slate-700" onChange={(e) => handleDocumentFileUpload('tradeLicense', e.target.files?.[0] ?? null)} />
-                <input className="input-field" value={form.documents.tradeLicense} onChange={(e) => updateDocument('tradeLicense', e.target.value)} placeholder="Trade License URL / Data URL" />
-              </div>
-            </div>
-          </div>
-        );
-      case 3:
-        return (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <p className="font-semibold text-slate-900">Onboarding acknowledgement</p>
-              <div className="mt-4 space-y-3 text-sm text-slate-700">
-                <label className="flex items-start gap-3">
-                  <input type="checkbox" checked={form.acknowledgements.termsAccepted} onChange={(e) => updateAcknowledgement('termsAccepted', e.target.checked)} className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600" />
-                  <span>I confirm that I have read and agree to the company onboarding terms and platform usage policy.</span>
-                </label>
-                <label className="flex items-start gap-3">
-                  <input type="checkbox" checked={form.acknowledgements.dataConfirmed} onChange={(e) => updateAcknowledgement('dataConfirmed', e.target.checked)} className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600" />
-                  <span>I confirm that the information provided is accurate and all submitted documents are valid and current.</span>
-                </label>
-                <label className="flex items-start gap-3">
-                  <input type="checkbox" checked={form.acknowledgements.onboardingApproved} onChange={(e) => updateAcknowledgement('onboardingApproved', e.target.checked)} className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600" />
-                  <span>I authorize the platform to review this onboarding request and approve company access only after verification is complete.</span>
-                </label>
-              </div>
-            </div>
-          </div>
-        );
-      case 4:
-        return (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <label className="mb-2 block text-sm font-medium text-slate-700">Authorized Signatory Name *</label>
-              <input className="input-field" value={form.signatureName} onChange={(e) => update('signatureName', e.target.value)} placeholder="John Doe" />
-              <p className="mt-2 text-xs text-slate-500">This will be recorded as the digital signature for the onboarding approval.</p>
-            </div>
-          </div>
-        );
-      case 5:
-        return (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
-              <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-blue-600">
-                  <PenLine className="h-6 w-6" />
-                </div>
-                <div>
-                  <p className="font-semibold text-slate-900">Preview and final review</p>
-                  <p className="text-sm text-slate-600">Check every onboarding detail before submitting your company registration.</p>
-                </div>
-              </div>
-              <div className="mt-5 grid gap-3 md:grid-cols-2">
-                <div className="rounded-xl bg-white p-3">
-                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Company</p>
-                  <p className="mt-1 font-semibold text-slate-900">{form.name || 'Not provided'}</p>
-                  <p className="text-sm text-slate-600">{form.domain || 'domain'}</p>
-                </div>
-                <div className="rounded-xl bg-white p-3">
-                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Authorized signatory</p>
-                  <p className="mt-1 font-semibold text-slate-900">{form.signatureName || 'Not provided'}</p>
-                </div>
-                <div className="rounded-xl bg-white p-3 md:col-span-2">
-                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Address</p>
-                  <p className="mt-1 text-sm text-slate-700">{form.address || 'Address not provided'}{form.city ? `, ${form.city}` : ''}{form.state ? `, ${form.state}` : ''}{form.country ? `, ${form.country}` : ''}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      case 6:
-        return (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
-              <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-600">
-                  <ShieldCheck className="h-6 w-6" />
-                </div>
-                <div>
-                  <p className="font-semibold text-emerald-900">Ready to submit</p>
-                  <p className="text-sm text-emerald-700">Your company registration will be sent for platform admin review and approval.</p>
-                </div>
-              </div>
-              <div className="mt-4 rounded-xl bg-white p-4 text-sm text-slate-700">
-                <ul className="space-y-2">
-                  <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-600" />Basic company profile complete</li>
-                  <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-600" />Company details verified</li>
-                  <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-600" />Required document checklist submitted</li>
-                  <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-600" />Acknowledgements and signature added</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        );
-      default:
-        return null;
-    }
-  };
-
-  const primaryActionLabel = step === steps.length - 1 ? (loading ? 'Submitting...' : 'Submit Registration') : 'Continue';
-
+  /* success screen */
   if (success) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,_#eff6ff,_#f8fafc_55%,_#eef2ff_100%)] px-4 py-8 sm:px-6">
-        <div className="card max-w-lg text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-600">
-            <Clock3 className="h-7 w-7" />
-          </div>
-          <h2 className="mb-2 text-2xl font-bold text-slate-900">Registration Submitted</h2>
-          <p className="mb-6 text-slate-600">
-            {success.message} Once the platform admin approves your request, you will be able to sign in and complete the portal setup.
-          </p>
-          <Link href="/login" className="btn-primary inline-flex">
-            Go to Login
-          </Link>
+      <div className="reg-success-shell">
+        <div className="reg-success-card">
+          <div className="reg-success-icon"><Clock3 size={26} /></div>
+          <h1>Registration Submitted</h1>
+          <p>Your request is pending platform admin approval. Once approved you can sign in and complete setup.</p>
+          <Link href="/login" className="reg-success-btn">Go to Login <ArrowRight size={15} /></Link>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(circle_at_top,_#eff6ff,_#f8fafc_55%,_#eef2ff_100%)] px-4 py-10 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-4xl">
-        <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600/10 text-blue-600 shadow-sm">
-            <Building2 className="h-7 w-7" />
-          </div>
-          <h1 className="text-3xl font-bold text-slate-900">Register Your Company</h1>
-          <p className="mt-2 text-slate-600">A structured onboarding flow to complete registration and verification.</p>
+    <div className="reg-shell">
+      {/* LEFT PANEL */}
+      <aside className="reg-left">
+        <div className="reg-brand">
+          <Building2 size={18} />
+          <span>nexora</span>
         </div>
 
-        <div className="card overflow-hidden p-0">
-          <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
-            <div className="mb-3 flex items-center justify-between text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
-              <span>Onboarding Progress</span>
-              <span>{currentStep}/{steps.length}</span>
-            </div>
-            <div className="h-2.5 overflow-hidden rounded-full bg-slate-200">
-              <div className="h-full rounded-full bg-blue-600 transition-all duration-300" style={{ width: `${progress}%` }} />
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-7">
-              {steps.map((item, index) => (
-                <div key={item} className="flex items-center gap-2 text-[10px] font-medium">
-                  <div className={`flex h-6 w-6 items-center justify-center rounded-full ${index <= step ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-500'}`}>
-                    {index < step ? <Check className="h-3.5 w-3.5" /> : index + 1}
-                  </div>
-                  <span className={index <= step ? 'text-slate-800' : 'text-slate-500'}>{item}</span>
+        <div className="reg-left-body">
+          <h2>Company Onboarding</h2>
+          <p>Complete each step to register and verify your organisation on the platform.</p>
+
+          <nav className="reg-steps-nav">
+            {STEPS.map((label, i) => (
+              <div key={label} className={`reg-step-item${i === step ? ' active' : i < step ? ' done' : ''}`}>
+                <div className="reg-step-dot">
+                  {i < step ? <Check size={10} /> : <span>{i + 1}</span>}
                 </div>
+                <span className="reg-step-label">{label}</span>
+                {i < STEPS.length - 1 && <div className="reg-step-connector" />}
+              </div>
+            ))}
+          </nav>
+        </div>
+
+        <div className="reg-left-footer">
+          <span className="reg-pill"><ShieldCheck size={11} /> Secure &amp; Encrypted</span>
+          <span className="reg-pill"><CheckCircle2 size={11} /> Verified Onboarding</span>
+        </div>
+      </aside>
+
+      {/* RIGHT PANEL */}
+      <main className="reg-right">
+        <div className="reg-right-inner">
+          {/* progress */}
+          <div className="reg-progress-track">
+            <div className="reg-progress-fill" style={{ width: `${progress}%` }} />
+          </div>
+
+          {/* header */}
+          <div className="reg-step-header">
+            <p className="reg-step-count">Step {step + 1} of {STEPS.length}</p>
+            <h1 className="reg-step-title">{STEPS[step]}</h1>
+          </div>
+
+          {/* step content */}
+          <div className="reg-form-body">
+            {step === 0 && <Step0 form={form} set={set} errs={errs} showPw={showPw} setShowPw={setShowPw} strength={strength} />}
+            {step === 1 && <Step1 form={form} set={set} errs={errs} />}
+            {step === 2 && <Step2 form={form} setDoc={setDoc} readFile={readFile} errs={errs} />}
+            {step === 3 && <Step3 form={form} setAck={setAck} errs={errs} />}
+            {step === 4 && <Step4 form={form} set={set} errs={errs} />}
+            {step === 5 && <Step5 form={form} />}
+            {step === 6 && <Step6 />}
+          </div>
+
+          {/* nav buttons */}
+          <div className="reg-nav">
+            <button className="reg-btn-back" onClick={goPrev} disabled={step === 0}>
+              <ArrowLeft size={14} /> Back
+            </button>
+            {step < STEPS.length - 1 ? (
+              <button className="reg-btn-next" onClick={goNext}>
+                Continue <ArrowRight size={14} />
+              </button>
+            ) : (
+              <button className="reg-btn-submit" onClick={handleSubmit} disabled={loading}>
+                {loading
+                  ? <><span className="login-spinner" /> Submitting…</>
+                  : <>Submit Registration <ArrowRight size={14} /></>}
+              </button>
+            )}
+          </div>
+
+          <p className="reg-login-link">
+            Already registered? <Link href="/login">Sign in</Link>
+          </p>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/* ================================================================
+   STEP 0 — Basic Details
+================================================================ */
+function Step0({ form, set, errs, showPw, setShowPw, strength }: {
+  form: FormState;
+  set: (k: keyof FormState, v: string) => void;
+  errs: FieldErrors;
+  showPw: boolean;
+  setShowPw: (v: boolean) => void;
+  strength: ReturnType<typeof pwStrength>;
+}) {
+  const slug = (v: string) =>
+    v.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+
+  return (
+    <div className="reg-grid">
+      <FieldWrap label="Company Name" required error={errs.name} span2>
+        <input className="reg-input" value={form.name} placeholder="Acme Innovations"
+          onChange={e => set('name', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Portal Domain" required error={errs.domain}
+        hint={`nexora.io/${form.domain || 'your-domain'}`}>
+        <input className="reg-input" value={form.domain} placeholder="acme"
+          onChange={e => set('domain', slug(e.target.value))} />
+      </FieldWrap>
+
+      <FieldWrap label="Company Type">
+        <select className="reg-input" value={form.companyType}
+          onChange={e => set('companyType', e.target.value)}>
+          {['Enterprise', 'Startup', 'University', 'Government'].map(t => (
+            <option key={t}>{t}</option>
+          ))}
+        </select>
+      </FieldWrap>
+
+      <FieldWrap label="Company Email" required error={errs.email}>
+        <input className="reg-input" type="email" value={form.email}
+          placeholder="hello@company.com" onChange={e => set('email', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Admin Password" required error={errs.password}>
+        <div className="reg-pw-wrap">
+          <input className="reg-input" type={showPw ? 'text' : 'password'}
+            value={form.password} placeholder="Min. 8 characters"
+            onChange={e => set('password', e.target.value)} />
+          <button type="button" className="reg-pw-eye" onClick={() => setShowPw(!showPw)}>
+            {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
+          </button>
+        </div>
+        {form.password && (
+          <div className="reg-strength-row">
+            <div className="reg-strength-bar">
+              {[1, 2, 3, 4].map(i => (
+                <div key={i} className="reg-strength-seg"
+                  style={{ background: i <= strength.level ? strength.color : '#e2e8f0' }} />
               ))}
             </div>
+            <span className="reg-strength-label" style={{ color: strength.color }}>
+              {strength.label}
+            </span>
           </div>
+        )}
+      </FieldWrap>
 
-          <div className="p-5 md:p-7">
-            {error ? <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
+      <FieldWrap label="Admin First Name" required error={errs.adminFirstName}>
+        <input className="reg-input" value={form.adminFirstName} placeholder="John"
+          onChange={e => set('adminFirstName', e.target.value)} />
+      </FieldWrap>
 
-            <div className="mb-5 flex items-center gap-3 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-              <FileCheck2 className="h-5 w-5" />
-              <span><span className="font-semibold">Current step:</span> {steps[step]}</span>
-            </div>
+      <FieldWrap label="Admin Last Name" required error={errs.adminLastName}>
+        <input className="reg-input" value={form.adminLastName} placeholder="Doe"
+          onChange={e => set('adminLastName', e.target.value)} />
+      </FieldWrap>
 
-            <div className="space-y-6">{renderStepContent()}</div>
+      <div className="reg-divider-row"><span>HR Contact (optional)</span></div>
 
-            <div className="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
-              <button type="button" onClick={prevStep} disabled={step === 0} className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-40">
-                <ArrowLeft className="h-4 w-4" /> Previous
-              </button>
+      <FieldWrap label="HR Name">
+        <input className="reg-input" value={form.hrName} placeholder="HR Manager"
+          onChange={e => set('hrName', e.target.value)} />
+      </FieldWrap>
 
-              {step < steps.length - 1 ? (
-                <button type="button" onClick={nextStep} className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white">
-                  {primaryActionLabel} <ArrowRight className="h-4 w-4" />
-                </button>
-              ) : (
-                <button type="button" onClick={handleSubmit} disabled={loading} className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-60">
-                  {loading ? 'Submitting...' : 'Save & Submit'}
-                </button>
-              )}
-            </div>
+      <FieldWrap label="HR Email" error={errs.hrEmail}>
+        <input className="reg-input" type="email" value={form.hrEmail}
+          placeholder="hr@company.com" onChange={e => set('hrEmail', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="HR Phone">
+        <input className="reg-input" value={form.hrPhone} placeholder="+91 98765 43210"
+          onChange={e => set('hrPhone', e.target.value)} />
+      </FieldWrap>
+    </div>
+  );
+}
+
+/* ================================================================
+   STEP 1 — Company Details
+================================================================ */
+function Step1({ form, set, errs }: {
+  form: FormState; set: (k: keyof FormState, v: string) => void; errs: FieldErrors;
+}) {
+  return (
+    <div className="reg-grid">
+      <FieldWrap label="Legal Company Name" required error={errs.legalName} span2>
+        <input className="reg-input" value={form.legalName}
+          placeholder="Acme Innovations Private Limited"
+          onChange={e => set('legalName', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Registration Number" required error={errs.registrationNumber}>
+        <input className="reg-input" value={form.registrationNumber}
+          placeholder="U74999DL2024PTC123456"
+          onChange={e => set('registrationNumber', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="GST Number">
+        <input className="reg-input" value={form.gstNumber} placeholder="27ABCDE1234F1Z5"
+          onChange={e => set('gstNumber', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Primary Phone">
+        <input className="reg-input" value={form.phone} placeholder="+91 99999 99999"
+          onChange={e => set('phone', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Website" error={errs.website}>
+        <input className="reg-input" value={form.website} placeholder="https://example.com"
+          onChange={e => set('website', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Registered Address" required error={errs.address} span2>
+        <textarea className="reg-input reg-textarea" value={form.address}
+          placeholder="Plot 17, Sector 18, Gurgaon"
+          onChange={e => set('address', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="City" required error={errs.city}>
+        <input className="reg-input" value={form.city} placeholder="Gurugram"
+          onChange={e => set('city', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="State" required error={errs.state}>
+        <input className="reg-input" value={form.state} placeholder="Haryana"
+          onChange={e => set('state', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Country" required error={errs.country}>
+        <input className="reg-input" value={form.country} placeholder="India"
+          onChange={e => set('country', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Postal Code">
+        <input className="reg-input" value={form.postalCode} placeholder="122001"
+          onChange={e => set('postalCode', e.target.value)} />
+      </FieldWrap>
+    </div>
+  );
+}
+
+/* ================================================================
+   STEP 2 — Documents
+================================================================ */
+function Step2({ form, setDoc, readFile, errs }: {
+  form: FormState;
+  setDoc: (k: DocKey, v: string) => void;
+  readFile: (k: DocKey, f: File | null) => void;
+  errs: FieldErrors;
+}) {
+  return (
+    <div className="reg-docs-list">
+      {REQUIRED_DOCS.map(({ key, label }) => (
+        <div key={key} className={`reg-doc-card${errs[`doc_${key}`] ? ' reg-doc-card--err' : ''}`}>
+          <div className="reg-doc-header">
+            <FileText size={15} />
+            <span>{label}</span>
+            <span className="reg-required">*</span>
+            {form.documents[key as DocKey] && <span className="reg-doc-done"><Check size={11} /> Uploaded</span>}
           </div>
+          <label className="reg-file-btn">
+            <Upload size={13} /> Choose file
+            <input type="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" className="sr-only"
+              onChange={e => readFile(key as DocKey, e.target.files?.[0] ?? null)} />
+          </label>
+          <input className="reg-input reg-doc-url" value={form.documents[key as DocKey]}
+            placeholder="Or paste document URL"
+            onChange={e => setDoc(key as DocKey, e.target.value)} />
+          {errs[`doc_${key}`] && (
+            <p className="reg-field-err"><AlertCircle size={11} />{errs[`doc_${key}`]}</p>
+          )}
         </div>
+      ))}
 
-        <p className="mt-6 text-center text-sm text-slate-600">
-          Already registered? <Link href="/login" className="font-medium text-blue-600 hover:underline">Login</Link>
-        </p>
+      <div className="reg-doc-card reg-doc-card--optional">
+        <p className="reg-doc-optional-title">Optional Documents</p>
+        {(['addressProof', 'tradeLicense'] as DocKey[]).map(k => (
+          <div key={k} className="reg-optional-row">
+            <label className="reg-label" style={{ textTransform: 'capitalize' }}>
+              {k.replace(/([A-Z])/g, ' $1')}
+            </label>
+            <label className="reg-file-btn">
+              <Upload size={13} /> Choose file
+              <input type="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" className="sr-only"
+                onChange={e => readFile(k, e.target.files?.[0] ?? null)} />
+            </label>
+            <input className="reg-input reg-doc-url" value={form.documents[k]}
+              placeholder="Or paste URL" onChange={e => setDoc(k, e.target.value)} />
+          </div>
+        ))}
       </div>
+    </div>
+  );
+}
+
+/* ================================================================
+   STEP 3 — Acknowledgement
+================================================================ */
+function Step3({ form, setAck, errs }: {
+  form: FormState; setAck: (k: AckKey, v: boolean) => void; errs: FieldErrors;
+}) {
+  const items: { key: AckKey; text: string }[] = [
+    { key: 'termsAccepted',     text: 'I confirm I have read and agree to the company onboarding terms and platform usage policy.' },
+    { key: 'dataConfirmed',     text: 'I confirm all information provided is accurate and all submitted documents are valid and current.' },
+    { key: 'onboardingApproved', text: 'I authorise the platform to review this onboarding request and approve company access after verification.' },
+  ];
+  return (
+    <div className="reg-ack-list">
+      {items.map(({ key, text }) => (
+        <label key={key} className={`reg-ack-item${errs[key] ? ' reg-ack-item--err' : ''}`}>
+          <span className={`reg-checkbox${form.acknowledgements[key] ? ' checked' : ''}`}
+            onClick={() => setAck(key, !form.acknowledgements[key])}>
+            {form.acknowledgements[key] && <Check size={11} />}
+          </span>
+          <input type="checkbox" className="sr-only" checked={form.acknowledgements[key]}
+            onChange={e => setAck(key, e.target.checked)} />
+          <span className="reg-ack-text">{text}</span>
+        </label>
+      ))}
+      {(errs.termsAccepted || errs.dataConfirmed || errs.onboardingApproved) && (
+        <p className="reg-field-err" style={{ marginTop: '0.5rem' }}>
+          <AlertCircle size={11} /> Please accept all three acknowledgements.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ================================================================
+   STEP 4 — Digital Signature
+================================================================ */
+function Step4({ form, set, errs }: {
+  form: FormState; set: (k: keyof FormState, v: string) => void; errs: FieldErrors;
+}) {
+  return (
+    <div className="reg-sig-wrap">
+      <div className="reg-sig-info">
+        <PenLine size={18} />
+        <div>
+          <p className="reg-sig-info-title">Digital Signature</p>
+          <p className="reg-sig-info-sub">
+            Enter the full name of the authorised signatory. This will be recorded with a timestamp as the official digital signature for this onboarding request.
+          </p>
+        </div>
+      </div>
+      <FieldWrap label="Authorised Signatory Full Name" required error={errs.signatureName}>
+        <input className="reg-input reg-sig-input" value={form.signatureName}
+          placeholder="e.g. John Doe"
+          onChange={e => set('signatureName', e.target.value)} />
+      </FieldWrap>
+      {form.signatureName && (
+        <div className="reg-sig-preview">
+          <p className="reg-sig-preview-label">Signature preview</p>
+          <p className="reg-sig-preview-name">{form.signatureName}</p>
+          <p className="reg-sig-preview-date">Signed: {new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ================================================================
+   STEP 5 — Preview
+================================================================ */
+function Step5({ form }: { form: FormState }) {
+  const rows: [string, string][] = [
+    ['Company',         form.name || '—'],
+    ['Domain',          form.domain ? `nexora.io/${form.domain}` : '—'],
+    ['Type',            form.companyType],
+    ['Email',           form.email || '—'],
+    ['Admin',           `${form.adminFirstName} ${form.adminLastName}`.trim() || '—'],
+    ['Legal Name',      form.legalName || '—'],
+    ['Reg. Number',     form.registrationNumber || '—'],
+    ['Address',         [form.address, form.city, form.state, form.country].filter(Boolean).join(', ') || '—'],
+    ['Signatory',       form.signatureName || '—'],
+    ['Docs uploaded',   REQUIRED_DOCS.filter(d => form.documents[d.key as DocKey]).length + ' / ' + REQUIRED_DOCS.length],
+  ];
+  return (
+    <div className="reg-preview">
+      <div className="reg-preview-header">
+        <ShieldCheck size={18} />
+        <div>
+          <p className="reg-preview-title">Review your registration</p>
+          <p className="reg-preview-sub">Check everything before submitting. Go back to make changes.</p>
+        </div>
+      </div>
+      <div className="reg-preview-grid">
+        {rows.map(([k, v]) => (
+          <div key={k} className="reg-preview-row">
+            <span className="reg-preview-key">{k}</span>
+            <span className="reg-preview-val">{v}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================
+   STEP 6 — Submit confirmation
+================================================================ */
+function Step6() {
+  return (
+    <div className="reg-submit-screen">
+      <div className="reg-submit-icon"><ShieldCheck size={26} /></div>
+      <p className="reg-submit-title">Ready to submit</p>
+      <p className="reg-submit-sub">
+        Your company registration will be sent to the platform admin for review and approval. Click <strong>Submit Registration</strong> below to proceed.
+      </p>
+      <ul className="reg-submit-checks">
+        {[
+          'Company profile complete',
+          'Company details verified',
+          'Required documents submitted',
+          'Acknowledgements & signature added',
+        ].map(t => (
+          <li key={t}><CheckCircle2 size={15} />{t}</li>
+        ))}
+      </ul>
     </div>
   );
 }

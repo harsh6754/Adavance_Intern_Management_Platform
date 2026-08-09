@@ -1,538 +1,231 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { DashboardLayout, StatCard } from '@/components/DashboardLayout';
+import { DashboardLayout } from '@/components/DashboardLayout';
+import { SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton } from '@/components/SuperAdminShell';
 import { useAuth, useApi } from '@/lib/auth-context';
-import { Bar, Line, Pie } from 'react-chartjs-2';
+import { Line, Bar, Pie } from 'react-chartjs-2';
 import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  LineElement,
-  PointElement,
-  ArcElement,
-  Title,
-  Tooltip,
-  Legend,
+  Chart as ChartJS, CategoryScale, LinearScale, BarElement,
+  LineElement, PointElement, ArcElement, Title, Tooltip, Legend,
 } from 'chart.js';
-import { CheckCircle2, Clock3, ShieldAlert, Sparkles, Upload, Save, Eye } from 'lucide-react';
+import {
+  Building2, Users, GraduationCap, TrendingUp, Clock, ShieldCheck,
+  CheckCircle2, XCircle, PauseCircle, AlertCircle, ArrowRight,
+} from 'lucide-react';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, LineElement, PointElement, ArcElement, Title, Tooltip, Legend);
 
-interface LandingPageContentItem {
-  section_key: string;
-  section_name: string;
-  content_value: Record<string, unknown>;
-  status: string;
-  updated_at: string;
+interface DashTotals {
+  totalCompanies: number; activeCompanies: number; pendingCompanies: number;
+  suspendedCompanies: number; rejectedCompanies: number;
+  totalEmployees: number; totalInterns: number; totalUsers: number;
+  newCompaniesThisMonth: number; newCompaniesThisYear: number;
+}
+interface Trend { month: string; count: number; }
+interface TopCo { name: string; count: number; }
+interface PendingCo { id: string; name: string; domain: string; company_code: string; status: string; }
+interface DashData {
+  totals: DashTotals;
+  companyRegistrationTrend: Trend[];
+  topCompaniesByEmployees: TopCo[];
+  topCompaniesByInterns: TopCo[];
+  pendingCompanies: PendingCo[];
+  recentCompanies: (PendingCo & { employeeCount: number; internCount: number })[];
 }
 
-interface LandingPageFeatureItem {
-  id: string;
-  title: string;
-  description: string | null;
-  image_url: string | null;
-  icon_name: string | null;
-  order_index: number;
-  status: string;
-}
+const CHART_OPTS = {
+  responsive: true,
+  plugins: { legend: { display: false } },
+  scales: { y: { beginAtZero: true, ticks: { font: { size: 11 } } }, x: { ticks: { font: { size: 11 } } } },
+} as const;
 
-interface CompanyRecord {
-  id: string;
-  name: string;
-  domain: string;
-  company_code: string;
-  status: string;
-}
-
-interface PlatformDashboardTotals {
-  totalCompanies: number;
-  activeCompanies: number;
-  pendingCompanies: number;
-  suspendedCompanies: number;
-  rejectedCompanies: number;
-  totalEmployees: number;
-  totalInterns: number;
-  totalUsers: number;
-  newCompaniesThisMonth: number;
-  newCompaniesThisYear: number;
-}
-
-interface PlatformDashboardTrend {
-  month: string;
-  count: number;
-}
-
-interface PlatformDashboardCompanyStats extends CompanyRecord {
-  totalUsers: number;
-  employeeCount: number;
-  internCount: number;
-  activeInterns: number;
-  completedInterns: number;
-  upcomingInterns: number;
-}
-
-interface TopCompany {
-  name: string;
-  count: number;
-}
-
-interface PlatformDashboardData {
-  totals: PlatformDashboardTotals;
-  companyRegistrationTrend: PlatformDashboardTrend[];
-  topCompaniesByEmployees: TopCompany[];
-  topCompaniesByInterns: TopCompany[];
-  pendingCompanies: CompanyRecord[];
-  recentCompanies: PlatformDashboardCompanyStats[];
-}
-
-const sectionDefaults: Record<string, { sectionName: string; value: Record<string, unknown> | string[] }> = {
-  hero: {
-    sectionName: 'Hero Section',
-    value: {
-      badge: 'Customer-ready intern operations platform',
-      title: 'Manage interns, assign work, and grow talent from one modern workspace.',
-      subtitle: 'A complete platform for task assignment, document sharing, attendance, analytics, and communication.',
-      ctaText: 'Get Started',
-      ctaUrl: '/register',
-      secondaryCtaText: 'Explore Features',
-      secondaryCtaUrl: '#features',
-    },
-  },
-  features_intro: {
-    sectionName: 'Feature Intro',
-    value: {
-      title: 'Everything needed to run a structured, high-impact internship program.',
-      subtitle: 'From onboarding to performance reviews, this experience keeps every stakeholder aligned.',
-    },
-  },
-  benefits: {
-    sectionName: 'Benefits',
-    value: [
-      'Reduce manual intern management overhead',
-      'Centralize task, attendance, and performance data',
-    ],
-  },
-};
-
-export default function SuperAdminPage({ params }: { params: { domain: string } }) {
+export default function SuperAdminDashboard({ params }: { params: { domain: string } }) {
   const router = useRouter();
   const { user, isLoading: authLoading } = useAuth();
-  const apiClient = useApi();
-
-  const [content, setContent] = useState<Record<string, LandingPageContentItem>>({});
-  const [features, setFeatures] = useState<LandingPageFeatureItem[]>([]);
-  const [companies, setCompanies] = useState<CompanyRecord[]>([]);
-  const [dashboard, setDashboard] = useState<PlatformDashboardData | null>(null);
+  const api = useApi();
+  const [data, setData] = useState<DashData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
 
   useEffect(() => {
-    if (authLoading) {
-      return;
-    }
+    if (authLoading) return;
+    if (user?.role !== 'PLATFORM_ADMIN') { router.replace(`/${params.domain}/dashboard`); return; }
+    api.get<DashData>('/platform/dashboard')
+      .then(setData).catch(e => setError(e.message)).finally(() => setLoading(false));
+  }, [authLoading, user?.role, params.domain, router, api]);
 
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      router.replace(`/${params.domain}/dashboard`);
-      return;
-    }
-
-    const loadCms = async () => {
-      try {
-        const cms = await apiClient.get<{ content: LandingPageContentItem[]; features: LandingPageFeatureItem[] }>('/content/admin');
-        const contentMap = Object.fromEntries((cms.content || []).map((item) => [item.section_key, item]));
-        setContent(contentMap);
-        setFeatures(cms.features || []);
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : 'Failed to load CMS content');
-      }
-    };
-
-    const loadCompanies = async () => {
-      try {
-        const companyList = await apiClient.get<CompanyRecord[]>('/company/list/all');
-        setCompanies(companyList || []);
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : 'Failed to load company list');
-      }
-    };
-
-    const loadDashboard = async () => {
-      try {
-        const dashboardData = await apiClient.get<PlatformDashboardData>('/platform/dashboard');
-        setDashboard(dashboardData);
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : 'Failed to load platform analytics');
-      }
-    };
-
-    Promise.all([loadCms(), loadCompanies(), loadDashboard()]).finally(() => setLoading(false));
-  }, [apiClient, params.domain, router, user?.role, authLoading]);
-
-  const selectedSections = useMemo(() => Object.keys(sectionDefaults), []);
-
-  const companyRegistrationChartData = dashboard
-    ? {
-        labels: dashboard.companyRegistrationTrend.map((point) => point.month),
-        datasets: [
-          {
-            label: 'New Companies',
-            data: dashboard.companyRegistrationTrend.map((point) => point.count),
-            backgroundColor: '#2563eb',
-            borderColor: '#2563eb',
-            fill: true,
-            tension: 0.4,
-          },
-        ],
-      }
-    : null;
-
-  const companyStatusChartData = dashboard
-    ? {
-        labels: ['Active', 'Pending', 'Suspended', 'Rejected'],
-        datasets: [
-          {
-            label: 'Company status',
-            data: [
-              dashboard.totals.activeCompanies,
-              dashboard.totals.pendingCompanies,
-              dashboard.totals.suspendedCompanies,
-              dashboard.totals.rejectedCompanies,
-            ],
-            backgroundColor: ['#10b981', '#f59e0b', '#f97316', '#ef4444'],
-            borderWidth: 1,
-          },
-        ],
-      }
-    : null;
-
-  const topCompaniesEmployeeChartData = dashboard
-    ? {
-        labels: dashboard.topCompaniesByEmployees.map((company) => company.name),
-        datasets: [
-          {
-            label: 'Employees',
-            data: dashboard.topCompaniesByEmployees.map((company) => company.count),
-            backgroundColor: '#2563eb',
-          },
-        ],
-      }
-    : null;
-
-  const updateContent = (sectionKey: string, value: Record<string, unknown>) => {
-    setContent((prev) => ({
-      ...prev,
-      [sectionKey]: {
-        ...(prev[sectionKey] || {
-          section_key: sectionKey,
-          section_name: sectionDefaults[sectionKey]?.sectionName || sectionKey,
-          content_value: {},
-          status: 'DRAFT',
-          updated_at: new Date().toISOString(),
-        }),
-        content_value: value,
-      },
-    }));
-  };
-
-  const saveSection = async (sectionKey: string) => {
-    const entry = content[sectionKey];
-    if (!entry) return;
-
-    setSaving(true);
+  const updateStatus = async (domain: string, status: string) => {
     try {
-      await apiClient.post('/content/admin/content', {
-        sectionKey,
-        sectionName: sectionDefaults[sectionKey]?.sectionName || entry.section_name,
-        contentValue: entry.content_value,
-        status: 'PUBLISHED',
-      });
-      setMessage('Content saved successfully.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to save content');
-    } finally {
-      setSaving(false);
-    }
+      await api.patch(`/company/${domain}/status`, { status });
+      setActionMsg(`Company ${domain} marked as ${status}.`);
+      const fresh = await api.get<DashData>('/platform/dashboard');
+      setData(fresh);
+    } catch (e) { setActionMsg(e instanceof Error ? e.message : 'Action failed'); }
   };
 
-  const saveFeature = async (feature: LandingPageFeatureItem) => {
-    setSaving(true);
-    try {
-      if (feature.id) {
-        await apiClient.put(`/content/admin/features/${feature.id}`, {
-          title: feature.title,
-          description: feature.description,
-          iconName: feature.icon_name,
-          orderIndex: feature.order_index,
-          status: 'PUBLISHED',
-        });
-      } else {
-        await apiClient.post('/content/admin/features', {
-          title: feature.title,
-          description: feature.description,
-          iconName: feature.icon_name,
-          orderIndex: feature.order_index,
-          status: 'PUBLISHED',
-        });
-      }
-      setMessage('Feature saved successfully.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to save feature');
-    } finally {
-      setSaving(false);
-    }
-  };
+  const trendChart = useMemo(() => data ? {
+    labels: (data.companyRegistrationTrend ?? []).map(p => p.month),
+    datasets: [{ label: 'New companies', data: (data.companyRegistrationTrend ?? []).map(p => p.count),
+      borderColor: '#2563eb', backgroundColor: 'rgba(37,99,235,0.08)', fill: true, tension: 0.4, pointRadius: 3 }],
+  } : null, [data]);
 
-  const updateCompanyStatus = async (domain: string, status: string) => {
-    try {
-      await apiClient.patch(`/company/${domain}/status`, { status });
-      setCompanies((prev) => prev.map((company) => (company.domain === domain ? { ...company, status } : company)));
-      setMessage('Company status updated.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to update company status');
-    }
-  };
+  const statusChart = useMemo(() => data ? {
+    labels: ['Active', 'Pending', 'Suspended', 'Rejected'],
+    datasets: [{ data: [data.totals.activeCompanies, data.totals.pendingCompanies,
+        data.totals.suspendedCompanies, data.totals.rejectedCompanies],
+      backgroundColor: ['#22c55e','#f59e0b','#f97316','#ef4444'], borderWidth: 0 }],
+  } : null, [data]);
 
-  const addFeature = () => {
-    setFeatures((prev) => [
-      ...prev,
-      { id: '', title: 'New feature', description: 'Describe the capability', image_url: null, icon_name: 'Sparkles', order_index: prev.length, status: 'DRAFT' },
-    ]);
-  };
+  const empChart = useMemo(() => data ? {
+    labels: (data.topCompaniesByEmployees ?? []).map(c => c.name),
+    datasets: [{ label: 'Employees', data: (data.topCompaniesByEmployees ?? []).map(c => c.count),
+      backgroundColor: '#2563eb', borderRadius: 6 }],
+  } : null, [data]);
 
-  const pendingCompanies = companies.filter(
-    (company) => String(company.status).toUpperCase() === 'PENDING'
+  if (authLoading || loading) return (
+    <DashboardLayout domain={params.domain}>
+      <SAPage><SASkeleton rows={6} /></SAPage>
+    </DashboardLayout>
   );
 
-  if (loading || authLoading) {
-    return (
-      <DashboardLayout domain={params.domain}>
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-slate-600">Loading super-admin dashboard...</div>
-      </DashboardLayout>
-    );
-  }
+  const t = data?.totals;
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div className="rounded-3xl border border-slate-200 bg-gradient-to-br from-slate-950 to-slate-800 p-8 text-white shadow-sm">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="rounded-2xl bg-white/10 p-2">
-              <ShieldAlert className="h-6 w-6 text-blue-300" />
-            </div>
-            <div>
-              <p className="text-sm uppercase tracking-[0.25em] text-blue-300">Platform Admin Dashboard</p>
-              <h2 className="text-2xl font-semibold">Monitor company growth, approvals, and platform health</h2>
-            </div>
-          </div>
-          <p className="mt-4 max-w-2xl text-sm leading-7 text-slate-300">
-            Review approval requests, monitor platform-wide metrics, and publish landing page content from one central console.
-          </p>
+      <SAPage>
+        <SAPageHeader icon={<ShieldCheck size={18} />} iconColor="blue"
+          title="Platform Dashboard" subtitle="Monitor company growth, approvals, and platform health in real time." />
+
+        {error && <SAAlert type="error">{error}</SAAlert>}
+        {actionMsg && <SAAlert type="success">{actionMsg}</SAAlert>}
+
+        {/* stat cards */}
+        <div className="sa-stats-row">
+          <SAStatCard icon={<Building2 size={16} />} iconColor="blue"
+            value={t?.totalCompanies ?? '—'} label="Total Companies"
+            sub={`${t?.pendingCompanies ?? 0} pending approval`} />
+          <SAStatCard icon={<CheckCircle2 size={16} />} iconColor="emerald"
+            value={t?.activeCompanies ?? '—'} label="Active Companies"
+            sub={`${t?.newCompaniesThisMonth ?? 0} new this month`} />
+          <SAStatCard icon={<Clock size={16} />} iconColor="amber"
+            value={t?.pendingCompanies ?? '—'} label="Pending Approval" />
+          <SAStatCard icon={<Users size={16} />} iconColor="violet"
+            value={t?.totalEmployees ?? '—'} label="Total Employees"
+            sub={`${t?.totalUsers ?? 0} total users`} />
+          <SAStatCard icon={<GraduationCap size={16} />} iconColor="cyan"
+            value={t?.totalInterns ?? '—'} label="Total Interns" />
+          <SAStatCard icon={<TrendingUp size={16} />} iconColor="slate"
+            value={t?.newCompaniesThisYear ?? '—'} label="New This Year" />
         </div>
 
-        {message ? <div className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">{message}</div> : null}
+        {/* charts row */}
+        {data && (
+          <div className="sa-grid-2">
+            <SACard title="Company Registration Trend" subtitle="Monthly onboarding volume">
+              {trendChart
+                ? <Line data={trendChart} options={{ ...CHART_OPTS, plugins: { ...CHART_OPTS.plugins } }} />
+                : <SAEmpty icon={<TrendingUp size={20} />} title="No trend data" />}
+            </SACard>
 
-        {dashboard ? (
-          <div className="grid gap-6 xl:grid-cols-[1.4fr_0.6fr]">
-            <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-lg font-semibold text-slate-900">Platform Metrics</h3>
-                  <p className="text-sm text-slate-500">Aggregate company, employee, and intern performance data.</p>
-                </div>
-                <div className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-medium text-emerald-700">Updated live</div>
-              </div>
-
-              <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                <StatCard title="Companies" value={dashboard.totals.totalCompanies} subtitle={`${dashboard.totals.pendingCompanies} pending`} />
-                <StatCard title="Active Companies" value={dashboard.totals.activeCompanies} subtitle={`${dashboard.totals.suspendedCompanies} suspended`} />
-                <StatCard title="Employees" value={dashboard.totals.totalEmployees} subtitle={`${dashboard.totals.totalUsers} total users`} />
-                <StatCard title="Interns" value={dashboard.totals.totalInterns} subtitle={`${dashboard.totals.newCompaniesThisMonth} new this month`} />
-                <StatCard title="New this month" value={dashboard.totals.newCompaniesThisMonth} subtitle="Pending review and growth" />
-                <StatCard title="New this year" value={dashboard.totals.newCompaniesThisYear} subtitle="Platform adoption" />
-              </div>
-
-              <div className="mt-8 grid gap-4 lg:grid-cols-2">
-                <div className="rounded-3xl border border-slate-200 bg-slate-50 p-4">
-                  <h4 className="text-sm font-semibold text-slate-900">Top companies by employees</h4>
-                  <div className="mt-4">
-                    {topCompaniesEmployeeChartData ? (
-                      <Bar
-                        data={topCompaniesEmployeeChartData}
-                        options={{
-                          responsive: true,
-                          plugins: { legend: { display: false } },
-                          scales: { y: { beginAtZero: true } },
-                        }}
-                      />
-                    ) : (
-                      <p className="text-sm text-slate-600">No employee distribution data available.</p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-3xl border border-slate-200 bg-slate-50 p-4">
-                  <h4 className="text-sm font-semibold text-slate-900">Company status distribution</h4>
-                  <div className="mt-4">
-                    {companyStatusChartData ? (
-                      <Pie
-                        data={companyStatusChartData}
-                        options={{ responsive: true, plugins: { legend: { position: 'bottom' } } }}
-                      />
-                    ) : (
-                      <p className="text-sm text-slate-600">No company status data available.</p>
-                    )}
-                  </div>
+            <SACard title="Company Status Distribution">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem', alignItems: 'center' }}>
+                {statusChart && <Pie data={statusChart} options={{ plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }} />}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  {[
+                    { label: 'Active',    val: t?.activeCompanies,    color: '#22c55e' },
+                    { label: 'Pending',   val: t?.pendingCompanies,   color: '#f59e0b' },
+                    { label: 'Suspended', val: t?.suspendedCompanies, color: '#f97316' },
+                    { label: 'Rejected',  val: t?.rejectedCompanies,  color: '#ef4444' },
+                  ].map(r => (
+                    <div key={r.label} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
+                      <span style={{ width: 10, height: 10, borderRadius: 3, background: r.color, flexShrink: 0 }} />
+                      <span style={{ color: '#374151', flex: 1 }}>{r.label}</span>
+                      <strong style={{ color: '#0f172a' }}>{r.val ?? 0}</strong>
+                    </div>
+                  ))}
                 </div>
               </div>
-            </div>
-
-            <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-lg font-semibold text-slate-900">Registration trend</h3>
-                  <p className="text-sm text-slate-500">Company onboarding volume by month.</p>
-                </div>
-              </div>
-
-              <div className="mt-5">
-                {companyRegistrationChartData ? (
-                  <Line
-                    data={companyRegistrationChartData}
-                    options={{
-                      responsive: true,
-                      plugins: { legend: { display: false } },
-                      scales: { y: { beginAtZero: true } },
-                    }}
-                  />
-                ) : (
-                  <p className="text-sm text-slate-600">No registration trend data available.</p>
-                )}
-              </div>
-            </div>
+            </SACard>
           </div>
-        ) : null}
+        )}
 
-        <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-lg font-semibold text-slate-900">Landing Page Content</h3>
-                <p className="text-sm text-slate-500">Control the hero, features intro, and benefit messaging.</p>
-              </div>
-              <div className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-medium text-emerald-700">Live-ready</div>
-            </div>
+        {/* top companies + pending queue */}
+        <div className="sa-grid-2">
+          {empChart && (
+            <SACard title="Top Companies by Employees">
+              <Bar data={empChart} options={CHART_OPTS} />
+            </SACard>
+          )}
 
-            <div className="mt-6 space-y-5">
-              {selectedSections.map((sectionKey) => {
-                const entry = content[sectionKey];
-                const section = sectionDefaults[sectionKey];
-                const currentValue = entry?.content_value ?? section.value;
-
-                return (
-                  <div key={sectionKey} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                    <div className="flex items-center justify-between">
+          <SACard title="Pending Approvals"
+            subtitle={`${data?.pendingCompanies?.length ?? 0} companies awaiting review`}>
+            {!(data?.pendingCompanies?.length) ? (
+              <SAEmpty icon={<CheckCircle2 size={20} />} title="All caught up!"
+                sub="No companies are pending approval." />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                {(data?.pendingCompanies ?? []).map(co => (
+                  <div key={co.id} style={{ padding: '0.85rem 1rem', background: '#f8fafc',
+                    border: '1px solid #e2e8f0', borderRadius: '0.6rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.6rem' }}>
                       <div>
-                        <p className="font-semibold text-slate-900">{section.sectionName}</p>
-                        <p className="text-xs uppercase tracking-[0.2em] text-slate-500">{sectionKey}</p>
+                        <p style={{ margin: 0, fontWeight: 600, fontSize: '0.88rem', color: '#0f172a' }}>{co.name}</p>
+                        <p style={{ margin: 0, fontSize: '0.75rem', color: '#64748b' }}>{co.domain} · {co.company_code}</p>
                       </div>
-                      <button onClick={() => saveSection(sectionKey)} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700" disabled={saving}>
-                        <Save className="h-4 w-4" /> Save
+                      <SABadge status={co.status} />
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                      <button className="sa-btn emerald sm" onClick={() => updateStatus(co.domain, 'ACTIVE')}>
+                        <CheckCircle2 size={12} /> Approve
+                      </button>
+                      <button className="sa-btn red sm" onClick={() => updateStatus(co.domain, 'REJECTED')}>
+                        <XCircle size={12} /> Reject
+                      </button>
+                      <button className="sa-btn slate sm" onClick={() => updateStatus(co.domain, 'SUSPENDED')}>
+                        <PauseCircle size={12} /> Suspend
                       </button>
                     </div>
-                    <div className="mt-4 grid gap-3">
-                      {Object.entries(currentValue as Record<string, unknown>).map(([key, value]) => (
-                        <label key={key} className="text-sm text-slate-600">
-                          <span className="mb-1 block font-medium text-slate-700">{key}</span>
-                          <input
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
-                            value={typeof value === 'string' ? value : ''}
-                            onChange={(event) => updateContent(sectionKey, { ...(currentValue as Record<string, unknown>), [key]: event.target.value })}
-                          />
-                        </label>
-                      ))}
-                    </div>
                   </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-lg font-semibold text-slate-900">Company Review Queue</h3>
-                <p className="text-sm text-slate-500">Approve new registrations and manage platform access.</p>
+                ))}
               </div>
-              <div className="rounded-full bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700">{companies.length} companies</div>
-            </div>
-
-            <div className="mt-6 space-y-3">
-              {pendingCompanies.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-600">
-                  No company approval requests are pending right now.
-                </div>
-              ) : (
-                pendingCompanies.map((company) => (
-                  <div key={company.id} className="rounded-2xl border border-slate-200 p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-slate-900">{company.name}</p>
-                        <p className="text-sm text-slate-500">{company.domain} • {company.company_code}</p>
-                      </div>
-                      <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-600">{company.status}</span>
-                    </div>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <button onClick={() => updateCompanyStatus(company.domain, 'ACTIVE')} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white">Approve</button>
-                      <button onClick={() => updateCompanyStatus(company.domain, 'REJECTED')} className="rounded-lg bg-amber-600 px-3 py-2 text-sm font-medium text-white">Reject</button>
-                      <button onClick={() => updateCompanyStatus(company.domain, 'SUSPENDED')} className="rounded-lg bg-slate-700 px-3 py-2 text-sm font-medium text-white">Suspend</button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+            )}
+          </SACard>
         </div>
 
-        <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-lg font-semibold text-slate-900">Featured Capabilities</h3>
-              <p className="text-sm text-slate-500">Highlight the core experience points for customers on the landing page.</p>
-            </div>
-            <button onClick={addFeature} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white">
-              <Sparkles className="h-4 w-4" /> Add feature
-            </button>
+        {/* recent companies table */}
+        <SACard title="Recent Companies" subtitle="Latest registrations across the platform" flush>
+          <div className="sa-table-wrap">
+            <table className="sa-table">
+              <thead>
+                <tr>
+                  <th>Company</th><th>Domain</th><th>Status</th>
+                  <th>Employees</th><th>Interns</th><th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data?.recentCompanies ?? []).map(co => (
+                  <tr key={co.id}>
+                    <td><strong>{co.name}</strong></td>
+                    <td><span className="muted">{co.domain}</span></td>
+                    <td><SABadge status={co.status} /></td>
+                    <td>{co.employeeCount}</td>
+                    <td>{co.internCount}</td>
+                    <td>
+                      <a href={`/${params.domain}/super-admin/companies`}
+                        style={{ display:'inline-flex',alignItems:'center',gap:'0.25rem',fontSize:'0.78rem',color:'#2563eb',textDecoration:'none' }}>
+                        Review <ArrowRight size={11} />
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-
-          <div className="mt-6 space-y-4">
-            {features.map((feature, index) => (
-              <div key={feature.id || `${feature.title}-${index}`} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto]">
-                  <label className="text-sm text-slate-600">
-                    <span className="mb-1 block font-medium text-slate-700">Title</span>
-                    <input className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2" value={feature.title} onChange={(event) => setFeatures((prev) => prev.map((item, itemIndex) => itemIndex === index ? { ...item, title: event.target.value } : item))} />
-                  </label>
-                  <label className="text-sm text-slate-600">
-                    <span className="mb-1 block font-medium text-slate-700">Icon</span>
-                    <input className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2" value={feature.icon_name || ''} onChange={(event) => setFeatures((prev) => prev.map((item, itemIndex) => itemIndex === index ? { ...item, icon_name: event.target.value } : item))} />
-                  </label>
-                  <button onClick={() => saveFeature(feature)} className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700" disabled={saving}>
-                    <Upload className="h-4 w-4" /> Publish
-                  </button>
-                </div>
-                <label className="mt-3 block text-sm text-slate-600">
-                  <span className="mb-1 block font-medium text-slate-700">Description</span>
-                  <textarea className="min-h-24 w-full rounded-xl border border-slate-200 bg-white px-3 py-2" value={feature.description || ''} onChange={(event) => setFeatures((prev) => prev.map((item, itemIndex) => itemIndex === index ? { ...item, description: event.target.value } : item))} />
-                </label>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+        </SACard>
+      </SAPage>
     </DashboardLayout>
   );
 }

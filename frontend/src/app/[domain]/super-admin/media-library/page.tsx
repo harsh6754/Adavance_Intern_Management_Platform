@@ -2,189 +2,170 @@
 
 import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import {
+  SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton,
+} from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { Image, Upload, ExternalLink, FileImage, Plus } from 'lucide-react';
 
 interface MediaItem {
-  id: string;
-  name: string;
-  alt_text: string | null;
-  file_url: string;
-  mime_type: string | null;
-  section_key: string | null;
-  status: string;
+  id: string; name: string; alt_text: string | null; file_url: string;
+  mime_type: string | null; section_key: string | null; status: string;
   created_at: string;
-  updated_at: string;
 }
+
+const EMPTY_FORM = { name: '', fileUrl: '', mimeType: '', sectionKey: '', status: 'PUBLISHED' };
 
 export default function MediaLibraryPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
-  const apiClient = useApi();
+  const api = useApi();
   const [items, setItems] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
-  const [form, setForm] = useState({ name: '', fileUrl: '', mimeType: '', sectionKey: '', status: 'PUBLISHED' });
   const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [showForm, setShowForm] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      setItems([]);
-      setError('');
-      setMessage('');
-      setLoading(false);
-      return;
-    }
+    if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+    api.get<MediaItem[]>('/content/admin/media')
+      .then(d => setItems(d ?? []))
+      .catch(e => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [token, user?.role, api]);
 
-    let isMounted = true;
-
-    const loadMedia = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const media = await apiClient.get<MediaItem[]>('/content/admin/media');
-        if (isMounted) {
-          setItems(media || []);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load media library');
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    loadMedia();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [token, user?.role]);
-
-  const handleSave = async () => {
-    setSaving(true);
-    setMessage('');
-    setError('');
+  const handleAdd = async () => {
+    if (!form.name || !form.fileUrl) { setError('Name and File URL are required.'); return; }
+    setSaving(true); setMsg(''); setError('');
     try {
-      const created = await apiClient.post<MediaItem>('/content/admin/media', {
-        name: form.name,
-        fileUrl: form.fileUrl,
+      const created = await api.post<MediaItem>('/content/admin/media', {
+        name: form.name, fileUrl: form.fileUrl,
         mimeType: form.mimeType || undefined,
         sectionKey: form.sectionKey || undefined,
         status: form.status,
       });
-      setItems((current) => [created, ...current]);
-      setMessage('Media asset added.');
-      setForm({ name: '', fileUrl: '', mimeType: '', sectionKey: '', status: 'PUBLISHED' });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload media');
-    } finally {
-      setSaving(false);
-    }
+      setItems(prev => [created, ...prev]);
+      setMsg('Media asset added to library.');
+      setForm(EMPTY_FORM); setShowForm(false);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Upload failed'); }
+    finally { setSaving(false); }
   };
+
+  const images = items.filter(i => i.mime_type?.startsWith('image'));
+  const published = items.filter(i => i.status === 'PUBLISHED').length;
+
+  const isImage = (m: MediaItem) => m.mime_type?.startsWith('image') || m.file_url.match(/\.(png|jpg|jpeg|gif|webp|svg)/i);
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold">Media Library</h1>
-          <p className="text-sm text-slate-500">Manage platform media assets and published visual content.</p>
+      <SAPage>
+        <SAPageHeader icon={<Image size={18} />} iconColor="cyan"
+          title="Media Library" subtitle="Manage platform visual assets, images, and published media."
+          >
+          <button className="sa-btn primary" onClick={() => setShowForm(v => !v)}>
+            <Plus size={14} /> Add Asset
+          </button>
+        </SAPageHeader>
+
+        {msg && <SAAlert type="success">{msg}</SAAlert>}
+        {error && <SAAlert type="error">{error}</SAAlert>}
+
+        <div className="sa-stats-row">
+          <SAStatCard icon={<FileImage size={16} />} iconColor="cyan" value={items.length} label="Total Assets" />
+          <SAStatCard icon={<Image size={16} />} iconColor="blue" value={images.length} label="Images" />
+          <SAStatCard icon={<Upload size={16} />} iconColor="emerald" value={published} label="Published" />
+          <SAStatCard icon={<FileImage size={16} />} iconColor="amber"
+            value={items.length - published} label="Drafts" />
         </div>
 
-        {message ? <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div> : null}
-        {error ? <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
-
-        <div className="grid gap-6 xl:grid-cols-[1fr_1.2fr]">
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold text-slate-900">Add media asset</h2>
-            <div className="mt-5 space-y-4">
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">Name</span>
-                <input
-                  value={form.name}
-                  onChange={(event) => setForm((prev) => ({ ...prev, name: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                />
-              </label>
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">File URL</span>
-                <input
-                  value={form.fileUrl}
-                  onChange={(event) => setForm((prev) => ({ ...prev, fileUrl: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                />
-              </label>
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">MIME type</span>
-                <input
-                  value={form.mimeType}
-                  onChange={(event) => setForm((prev) => ({ ...prev, mimeType: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                  placeholder="image/png"
-                />
-              </label>
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">Section key</span>
-                <input
-                  value={form.sectionKey}
-                  onChange={(event) => setForm((prev) => ({ ...prev, sectionKey: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                  placeholder="hero, features_intro"
-                />
-              </label>
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">Status</span>
-                <select
-                  value={form.status}
-                  onChange={(event) => setForm((prev) => ({ ...prev, status: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                >
+        {showForm && (
+          <SACard title="Add New Asset" subtitle="Provide a URL to add a media asset to the library"
+            actions={<button className="sa-btn ghost sm" onClick={() => setShowForm(false)}>Cancel</button>}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
+              <div className="sa-field">
+                <label className="sa-label">Asset Name *</label>
+                <input className="sa-input" placeholder="Hero background" value={form.name}
+                  onChange={e => setForm(p => ({ ...p, name: e.target.value }))} />
+              </div>
+              <div className="sa-field">
+                <label className="sa-label">MIME Type</label>
+                <input className="sa-input" placeholder="image/png" value={form.mimeType}
+                  onChange={e => setForm(p => ({ ...p, mimeType: e.target.value }))} />
+              </div>
+              <div className="sa-field" style={{ gridColumn: 'span 2' }}>
+                <label className="sa-label">File URL *</label>
+                <input className="sa-input" placeholder="https://cdn.example.com/image.png" value={form.fileUrl}
+                  onChange={e => setForm(p => ({ ...p, fileUrl: e.target.value }))} />
+              </div>
+              <div className="sa-field">
+                <label className="sa-label">Section Key</label>
+                <input className="sa-input" placeholder="hero, features_intro…" value={form.sectionKey}
+                  onChange={e => setForm(p => ({ ...p, sectionKey: e.target.value }))} />
+              </div>
+              <div className="sa-field">
+                <label className="sa-label">Status</label>
+                <select className="sa-input" value={form.status}
+                  onChange={e => setForm(p => ({ ...p, status: e.target.value }))}>
                   <option value="PUBLISHED">Published</option>
                   <option value="DRAFT">Draft</option>
                 </select>
-              </label>
-              <button
-                onClick={handleSave}
-                disabled={saving || !form.name || !form.fileUrl}
-                className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {saving ? 'Saving…' : 'Add media'}
+              </div>
+            </div>
+            <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end' }}>
+              <button className="sa-btn primary" disabled={saving} onClick={handleAdd}>
+                <Upload size={14} /> {saving ? 'Adding…' : 'Add to Library'}
               </button>
             </div>
-          </div>
+          </SACard>
+        )}
 
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold text-slate-900">Library</h2>
-            {loading ? (
-              <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-6 text-slate-600">Loading media assets...</div>
-            ) : (
-              <div className="mt-5 space-y-3">
-                {items.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-600">No media assets have been uploaded yet.</div>
-                ) : (
-                  <div className="space-y-3">
-                    {items.map((item) => (
-                      <div key={item.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <p className="font-semibold text-slate-900">{item.name}</p>
-                            <p className="text-sm text-slate-500">{item.mime_type || 'unknown type'}</p>
-                          </div>
-                          <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-600">{item.status}</span>
-                        </div>
-                        <p className="mt-3 text-sm text-slate-600">{item.section_key || 'Unassigned section'}</p>
-                        <a href={item.file_url} target="_blank" rel="noreferrer" className="mt-3 inline-block text-sm font-medium text-slate-900 underline">View asset</a>
-                      </div>
-                    ))}
+        {loading ? (
+          <SACard><SASkeleton rows={5} /></SACard>
+        ) : items.length === 0 ? (
+          <SACard>
+            <SAEmpty icon={<Image size={22} />} title="No media assets yet"
+              sub={'Click "Add Asset" to upload the first item to your library.'} />
+          </SACard>
+        ) : (
+          <SACard title={`Library (${items.length})`} subtitle="All platform media assets">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '1rem' }}>
+              {items.map(item => (
+                <div key={item.id} style={{ border: '1px solid #e2e8f0', borderRadius: '0.75rem', overflow: 'hidden',
+                  background: '#fff', display: 'flex', flexDirection: 'column' }}>
+                  {isImage(item) ? (
+                    <div style={{ height: 140, background: '#f1f5f9', overflow: 'hidden' }}>
+                      <img src={item.file_url} alt={item.alt_text ?? item.name}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                    </div>
+                  ) : (
+                    <div style={{ height: 100, background: '#f1f5f9', display: 'flex', alignItems: 'center',
+                      justifyContent: 'center', color: '#94a3b8' }}>
+                      <FileImage size={36} />
+                    </div>
+                  )}
+                  <div style={{ padding: '0.75rem', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                    <p style={{ margin: 0, fontWeight: 600, fontSize: '0.84rem', color: '#0f172a',
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</p>
+                    <p style={{ margin: 0, fontSize: '0.72rem', color: '#94a3b8' }}>
+                      {item.mime_type ?? 'Unknown type'}{item.section_key ? ` · ${item.section_key}` : ''}
+                    </p>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: '0.4rem' }}>
+                      <SABadge status={item.status} />
+                      <a href={item.file_url} target="_blank" rel="noreferrer"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+                          fontSize: '0.75rem', color: '#2563eb', textDecoration: 'none' }}>
+                        <ExternalLink size={11} /> View
+                      </a>
+                    </div>
                   </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+                </div>
+              ))}
+            </div>
+          </SACard>
+        )}
+      </SAPage>
     </DashboardLayout>
   );
 }

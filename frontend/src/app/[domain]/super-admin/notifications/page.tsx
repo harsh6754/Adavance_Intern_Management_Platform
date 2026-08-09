@@ -2,164 +2,153 @@
 
 import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import {
+  SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton,
+} from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { Bell, Send, Info, AlertTriangle, Zap, MessageSquare } from 'lucide-react';
 
 interface PlatformNotification {
-  company: string;
-  domain: string;
-  status: string;
-  message: string;
-  action: string;
-  timestamp: string;
+  company: string; domain: string; status: string;
+  message: string; action: string; timestamp: string;
 }
+
+const TYPE_ICONS: Record<string, React.ReactNode> = {
+  INFO:    <Info size={14} />,
+  WARNING: <AlertTriangle size={14} />,
+  ALERT:   <Zap size={14} />,
+};
+const TYPE_COLORS: Record<string, string> = {
+  INFO: '#2563eb', WARNING: '#d97706', ALERT: '#e11d48',
+};
 
 export default function NotificationsPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
-  const apiClient = useApi();
+  const api = useApi();
   const [notifications, setNotifications] = useState<PlatformNotification[]>([]);
   const [loading, setLoading] = useState(true);
-  const [broadcast, setBroadcast] = useState({ title: '', message: '', type: 'INFO' });
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [broadcast, setBroadcast] = useState({ title: '', message: '', type: 'INFO' });
+  const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      setNotifications([]);
-      setError('');
-      setMessage('');
-      setLoading(false);
-      return;
-    }
-
-    let isMounted = true;
-
-    const loadNotifications = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const data = await apiClient.get<{ notifications: PlatformNotification[] }>('/platform/notifications');
-        if (isMounted) {
-          setNotifications(data.notifications || []);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load notifications');
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    loadNotifications();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [token, user?.role]);
+    if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+    api.get<{ notifications: PlatformNotification[] }>('/platform/notifications')
+      .then(d => setNotifications(d.notifications ?? []))
+      .catch(e => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [token, user?.role, api]);
 
   const handleBroadcast = async () => {
-    setSending(true);
-    setMessage('');
-    setError('');
+    if (!broadcast.title || !broadcast.message) { setError('Title and message are required.'); return; }
+    setSending(true); setMsg(''); setError('');
     try {
-      const result = await apiClient.post<{ message: string; recipientCount: number }>('/platform/notifications/broadcast', {
-        title: broadcast.title,
-        message: broadcast.message,
-        type: broadcast.type,
-      });
-      setMessage(`${result.message} Delivered to ${result.recipientCount} recipients.`);
+      const res = await api.post<{ message: string; recipientCount: number }>('/platform/notifications/broadcast', broadcast);
+      setMsg(`${res.message} Delivered to ${res.recipientCount} recipients.`);
       setBroadcast({ title: '', message: '', type: 'INFO' });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send notification broadcast');
-    } finally {
-      setSending(false);
-    }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Broadcast failed'); }
+    finally { setSending(false); }
   };
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold">Notifications</h1>
-          <p className="text-sm text-slate-500">Create platform-wide alerts and monitor recent system announcements.</p>
+      <SAPage>
+        <SAPageHeader icon={<Bell size={18} />} iconColor="amber"
+          title="Notifications" subtitle="Broadcast platform-wide alerts and monitor recent system announcements." />
+
+        {msg && <SAAlert type="success">{msg}</SAAlert>}
+        {error && <SAAlert type="error">{error}</SAAlert>}
+
+        <div className="sa-stats-row">
+          <SAStatCard icon={<Bell size={16} />} iconColor="amber"
+            value={notifications.length} label="Total Notifications" />
+          <SAStatCard icon={<Info size={16} />} iconColor="blue"
+            value={notifications.filter(n => n.status === 'INFO' || n.action === 'INFO').length} label="Info" />
+          <SAStatCard icon={<AlertTriangle size={16} />} iconColor="amber"
+            value={notifications.filter(n => n.status === 'WARNING').length} label="Warnings" />
+          <SAStatCard icon={<Zap size={16} />} iconColor="rose"
+            value={notifications.filter(n => n.status === 'ALERT').length} label="Alerts" />
         </div>
 
-        {message ? <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div> : null}
-        {error ? <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
-
-        <div className="grid gap-6 xl:grid-cols-[1fr_1.3fr]">
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold text-slate-900">Broadcast message</h2>
-            <div className="mt-5 space-y-4">
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">Title</span>
-                <input
-                  value={broadcast.title}
-                  onChange={(event) => setBroadcast((prev) => ({ ...prev, title: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                />
-              </label>
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">Message</span>
-                <textarea
-                  value={broadcast.message}
-                  onChange={(event) => setBroadcast((prev) => ({ ...prev, message: event.target.value }))}
-                  className="min-h-[140px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                />
-              </label>
-              <label className="block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">Type</span>
-                <select
-                  value={broadcast.type}
-                  onChange={(event) => setBroadcast((prev) => ({ ...prev, type: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                >
+        <div className="sa-grid-2">
+          {/* Broadcast form */}
+          <SACard title="Send Broadcast" subtitle="Push a message to all active platform users">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              <div className="sa-field">
+                <label className="sa-label">Notification Type</label>
+                <select className="sa-input" value={broadcast.type}
+                  onChange={e => setBroadcast(p => ({ ...p, type: e.target.value }))}>
                   <option value="INFO">Info</option>
                   <option value="WARNING">Warning</option>
                   <option value="ALERT">Alert</option>
                 </select>
-              </label>
-              <button
-                onClick={handleBroadcast}
-                disabled={sending || !broadcast.title || !broadcast.message}
-                className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {sending ? 'Sending…' : 'Send broadcast'}
+              </div>
+              <div className="sa-field">
+                <label className="sa-label">Title *</label>
+                <input className="sa-input" placeholder="Scheduled maintenance on Nov 20…"
+                  value={broadcast.title}
+                  onChange={e => setBroadcast(p => ({ ...p, title: e.target.value }))} />
+              </div>
+              <div className="sa-field">
+                <label className="sa-label">Message *</label>
+                <textarea className="sa-textarea" placeholder="Describe the notification in detail…"
+                  style={{ minHeight: '7rem' }} value={broadcast.message}
+                  onChange={e => setBroadcast(p => ({ ...p, message: e.target.value }))} />
+              </div>
+
+              {/* preview */}
+              {(broadcast.title || broadcast.message) && (
+                <div style={{
+                  padding: '0.85rem 1rem', borderRadius: '0.6rem',
+                  border: `1.5px solid ${TYPE_COLORS[broadcast.type]}22`,
+                  background: `${TYPE_COLORS[broadcast.type]}08`,
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem',
+                    color: TYPE_COLORS[broadcast.type], fontWeight: 600, fontSize: '0.82rem' }}>
+                    {TYPE_ICONS[broadcast.type]}
+                    {broadcast.title || 'Preview'}
+                  </div>
+                  {broadcast.message && (
+                    <p style={{ margin: 0, fontSize: '0.8rem', color: '#374151', lineHeight: 1.5 }}>{broadcast.message}</p>
+                  )}
+                </div>
+              )}
+
+              <button className="sa-btn primary lg" disabled={sending} onClick={handleBroadcast}>
+                <Send size={14} /> {sending ? 'Sending…' : 'Send Broadcast'}
               </button>
             </div>
-          </div>
+          </SACard>
 
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold text-slate-900">Recent notifications</h2>
-            {loading ? (
-              <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-6 text-slate-600">Loading notifications...</div>
+          {/* Recent notifications */}
+          <SACard title="Recent Notifications" subtitle={`${notifications.length} platform events`}>
+            {loading ? <SASkeleton rows={4} /> : notifications.length === 0 ? (
+              <SAEmpty icon={<MessageSquare size={20} />} title="No notifications yet"
+                sub="Broadcasts you send will appear here." />
             ) : (
-              <div className="mt-5 space-y-3">
-                {notifications.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-600">No platform notifications yet.</div>
-                ) : (
-                  notifications.map((item, index) => (
-                    <div key={`${item.domain}-${index}`} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <p className="font-semibold text-slate-900">{item.company}</p>
-                          <p className="text-sm text-slate-500">{item.domain}</p>
-                        </div>
-                        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-600">{item.status}</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '60vh', overflowY: 'auto' }}>
+                {notifications.map((n, i) => (
+                  <div key={i} style={{ padding: '0.85rem 1rem', background: '#f8fafc',
+                    border: '1px solid #e2e8f0', borderRadius: '0.6rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.4rem' }}>
+                      <div>
+                        <p style={{ margin: 0, fontWeight: 600, fontSize: '0.84rem', color: '#0f172a' }}>{n.company}</p>
+                        <p style={{ margin: 0, fontSize: '0.72rem', color: '#94a3b8' }}>{n.domain}</p>
                       </div>
-                      <p className="mt-3 text-sm text-slate-700">{item.message}</p>
-                      <p className="mt-3 text-xs text-slate-500">{new Date(item.timestamp).toLocaleString()}</p>
+                      <SABadge status={n.status || n.action || 'INFO'} />
                     </div>
-                  ))
-                )}
+                    <p style={{ margin: 0, fontSize: '0.82rem', color: '#374151', lineHeight: 1.5 }}>{n.message}</p>
+                    <p style={{ margin: '0.4rem 0 0', fontSize: '0.72rem', color: '#94a3b8' }}>
+                      {new Date(n.timestamp).toLocaleString()}
+                    </p>
+                  </div>
+                ))}
               </div>
             )}
-          </div>
+          </SACard>
         </div>
-      </div>
+      </SAPage>
     </DashboardLayout>
   );
 }

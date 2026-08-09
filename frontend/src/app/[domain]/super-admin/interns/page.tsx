@@ -2,114 +2,100 @@
 
 import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import { SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SAEmpty, SASkeleton, SASearch } from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { GraduationCap, CheckCircle2, Clock, Building2 } from 'lucide-react';
 
-interface InternDistributionRow {
-  company: string;
-  domain: string;
-  internCount: number;
-  activeInternCount: number;
-  completedInternCount: number;
-}
-
-interface PlatformInternAnalytics {
-  totalInterns: number;
-  activeInterns: number;
-  completedInterns: number;
-  distributionByCompany: InternDistributionRow[];
-}
+interface InternRow { company: string; domain: string; internCount: number; activeInternCount: number; completedInternCount: number; }
+interface InternAnalytics { totalInterns: number; activeInterns: number; completedInterns: number; distributionByCompany: InternRow[]; }
 
 export default function PlatformInternsPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
-  const apiClient = useApi();
-  const [analytics, setAnalytics] = useState<PlatformInternAnalytics | null>(null);
+  const api = useApi();
+  const [data, setData] = useState<InternAnalytics | null>(null);
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      setAnalytics(null);
-      setError('');
-      setLoading(false);
-      return;
-    }
+    if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+    api.get<InternAnalytics>('/platform/interns')
+      .then(setData).catch(e => setError(e.message)).finally(() => setLoading(false));
+  }, [token, user?.role, api]);
 
-    let cancelled = false;
+  const rows = (data?.distributionByCompany ?? []).filter(r =>
+    r.company.toLowerCase().includes(search.toLowerCase()) ||
+    r.domain.toLowerCase().includes(search.toLowerCase())
+  );
 
-    const loadAnalytics = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const data = await apiClient.get<PlatformInternAnalytics>('/platform/interns');
-        if (!cancelled) {
-          setAnalytics(data);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load intern analytics');
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
-
-    loadAnalytics();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [token, user?.role]);
+  const completionRate = data?.totalInterns
+    ? Math.round((data.completedInterns / data.totalInterns) * 100) : 0;
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold">Intern Overview</h1>
-            <p className="text-sm text-slate-500">See platform-wide intern counts and status breakdown.</p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-3xl bg-slate-50 px-4 py-3 text-sm text-slate-600">Total interns: {analytics?.totalInterns ?? '—'}</div>
-            <div className="rounded-3xl bg-slate-50 px-4 py-3 text-sm text-slate-600">Active: {analytics?.activeInterns ?? '—'}</div>
-            <div className="rounded-3xl bg-slate-50 px-4 py-3 text-sm text-slate-600">Completed: {analytics?.completedInterns ?? '—'}</div>
-          </div>
+      <SAPage>
+        <SAPageHeader icon={<GraduationCap size={18} />} iconColor="cyan"
+          title="Interns" subtitle="Platform-wide intern counts, status breakdown, and company distribution." />
+
+        {error && <SAAlert type="error">{error}</SAAlert>}
+
+        <div className="sa-stats-row">
+          <SAStatCard icon={<GraduationCap size={16} />} iconColor="cyan"
+            value={data?.totalInterns ?? '—'} label="Total Interns" />
+          <SAStatCard icon={<Clock size={16} />} iconColor="amber"
+            value={data?.activeInterns ?? '—'} label="Active Interns" />
+          <SAStatCard icon={<CheckCircle2 size={16} />} iconColor="emerald"
+            value={data?.completedInterns ?? '—'} label="Completed" />
+          <SAStatCard icon={<Building2 size={16} />} iconColor="blue"
+            value={`${completionRate}%`} label="Completion Rate" />
         </div>
 
-        {error ? (
-          <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
-        ) : null}
-
-        {loading ? (
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 text-slate-600">Loading intern analytics...</div>
-        ) : (
-          <div className="overflow-x-auto rounded-3xl border border-slate-200 bg-white shadow-sm">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-slate-100 text-slate-700">
-                <tr>
-                  <th className="px-4 py-3">Company</th>
-                  <th className="px-4 py-3">Domain</th>
-                  <th className="px-4 py-3">Interns</th>
-                  <th className="px-4 py-3">Active</th>
-                  <th className="px-4 py-3">Completed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {analytics?.distributionByCompany.map((row) => (
-                  <tr key={row.domain} className="border-t border-slate-200 even:bg-slate-50">
-                    <td className="px-4 py-4 font-medium text-slate-900">{row.company}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.domain}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.internCount}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.activeInternCount}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.completedInternCount}</td>
+        <SACard title="Intern Distribution" subtitle="Breakdown by company and status"
+          actions={<SASearch value={search} onChange={setSearch} placeholder="Filter companies…" />}
+          flush>
+          {loading ? <SASkeleton rows={5} /> : (
+            <div className="sa-table-wrap">
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>#</th><th>Company</th><th>Domain</th>
+                    <th>Total</th><th>Active</th><th>Completed</th><th>Active %</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {rows.length === 0 ? (
+                    <tr><td colSpan={7}><SAEmpty icon={<GraduationCap size={20} />} title="No results" /></td></tr>
+                  ) : rows.map((r, i) => {
+                    const activePct = r.internCount ? Math.round((r.activeInternCount / r.internCount) * 100) : 0;
+                    return (
+                      <tr key={r.domain}>
+                        <td><span className="muted">{i + 1}</span></td>
+                        <td><strong>{r.company}</strong></td>
+                        <td><span className="muted">{r.domain}</span></td>
+                        <td><strong>{r.internCount}</strong></td>
+                        <td>
+                          <span style={{ color: '#0891b2', fontWeight: 600 }}>{r.activeInternCount}</span>
+                        </td>
+                        <td>
+                          <span style={{ color: '#059669', fontWeight: 600 }}>{r.completedInternCount}</span>
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <div style={{ flex: 1, height: 5, background: '#e2e8f0', borderRadius: 9999, overflow: 'hidden', minWidth: 50 }}>
+                              <div style={{ height: '100%', width: `${activePct}%`, background: '#0891b2', borderRadius: 9999 }} />
+                            </div>
+                            <span style={{ fontSize: '0.72rem', color: '#64748b', minWidth: 28 }}>{activePct}%</span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SACard>
+      </SAPage>
     </DashboardLayout>
   );
 }

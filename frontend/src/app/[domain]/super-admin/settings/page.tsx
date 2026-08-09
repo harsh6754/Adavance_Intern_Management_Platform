@@ -2,162 +2,142 @@
 
 import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import {
+  SAPage, SAPageHeader, SACard, SAAlert, SASkeleton,
+} from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { Settings, Palette, FileCode, Save, RotateCcw } from 'lucide-react';
 
 interface PlatformSettings {
-  branding: {
-    primaryColor?: string;
-    secondaryColor?: string;
-    accentColor?: string;
-  };
+  branding: { primaryColor?: string; secondaryColor?: string; accentColor?: string };
   policies: Record<string, unknown>;
 }
 
 export default function PlatformSettingsPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
-  const apiClient = useApi();
+  const api = useApi();
   const [settings, setSettings] = useState<PlatformSettings>({ branding: {}, policies: {} });
+  const [policyJson, setPolicyJson] = useState('{}');
+  const [jsonError, setJsonError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [policyJson, setPolicyJson] = useState('');
+  const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      setSettings({ branding: {}, policies: {} });
-      setPolicyJson('');
-      setError('');
-      setMessage('');
-      setLoading(false);
-      return;
-    }
+    if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+    api.get<PlatformSettings>('/platform/settings')
+      .then(d => { setSettings(d); setPolicyJson(JSON.stringify(d.policies ?? {}, null, 2)); })
+      .catch(e => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [token, user?.role, api]);
 
-    let isMounted = true;
-
-    const loadSettings = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const data = await apiClient.get<PlatformSettings>('/platform/settings');
-        if (isMounted) {
-          setSettings(data);
-          setPolicyJson(JSON.stringify(data.policies || {}, null, 2));
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load platform settings');
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    loadSettings();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [token, user?.role]);
+  const handleJsonChange = (val: string) => {
+    setPolicyJson(val);
+    try { JSON.parse(val); setJsonError(''); }
+    catch { setJsonError('Invalid JSON — fix before saving.'); }
+  };
 
   const handleSave = async () => {
-    setSaving(true);
-    setMessage('');
-    setError('');
+    if (jsonError) { setError('Fix JSON errors before saving.'); return; }
+    setSaving(true); setMsg(''); setError('');
     try {
-      const parsedPolicies = policyJson ? JSON.parse(policyJson) : {};
-      const updated = await apiClient.patch<PlatformSettings>('/platform/settings', {
+      const updated = await api.patch<PlatformSettings>('/platform/settings', {
         branding: settings.branding,
-        policies: parsedPolicies,
+        policies: JSON.parse(policyJson),
       });
       setSettings(updated);
-      setPolicyJson(JSON.stringify(updated.policies || {}, null, 2));
-      setMessage('Platform settings saved successfully.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save platform settings');
-    } finally {
-      setSaving(false);
-    }
+      setPolicyJson(JSON.stringify(updated.policies ?? {}, null, 2));
+      setMsg('Platform settings saved successfully.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Save failed'); }
+    finally { setSaving(false); }
   };
+
+  const COLORS: { key: keyof PlatformSettings['branding']; label: string; placeholder: string }[] = [
+    { key: 'primaryColor',   label: 'Primary Colour',   placeholder: '#2563eb' },
+    { key: 'secondaryColor', label: 'Secondary Colour', placeholder: '#f59e0b' },
+    { key: 'accentColor',    label: 'Accent Colour',    placeholder: '#14b8a6' },
+  ];
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold">Platform Settings</h1>
-          <p className="text-sm text-slate-500">Configure global policies, platform branding defaults, and onboarding behavior.</p>
-        </div>
+      <SAPage>
+        <SAPageHeader icon={<Settings size={18} />} iconColor="slate"
+          title="Platform Settings"
+          subtitle="Configure global branding defaults, policy rules, and onboarding behaviour."
+          >
+          <button className="sa-btn primary lg" disabled={saving || loading} onClick={handleSave}>
+            <Save size={14} /> {saving ? 'Saving…' : 'Save Settings'}
+          </button>
+        </SAPageHeader>
 
-        {message ? <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div> : null}
-        {error ? <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
+        {msg && <SAAlert type="success">{msg}</SAAlert>}
+        {error && <SAAlert type="error">{error}</SAAlert>}
 
-        <div className="grid gap-6 xl:grid-cols-[1fr_1.1fr]">
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold text-slate-900">Branding defaults</h2>
-            {loading ? (
-              <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-6 text-slate-600">Loading branding defaults...</div>
-            ) : (
-              <div className="mt-5 space-y-4">
-                <label className="block text-sm text-slate-600">
-                  <span className="mb-1 block font-medium text-slate-700">Primary color</span>
-                  <input
-                    value={settings.branding.primaryColor || ''}
-                    onChange={(event) => setSettings((prev) => ({ ...prev, branding: { ...prev.branding, primaryColor: event.target.value } }))}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                    placeholder="#2563eb"
-                  />
-                </label>
-                <label className="block text-sm text-slate-600">
-                  <span className="mb-1 block font-medium text-slate-700">Secondary color</span>
-                  <input
-                    value={settings.branding.secondaryColor || ''}
-                    onChange={(event) => setSettings((prev) => ({ ...prev, branding: { ...prev.branding, secondaryColor: event.target.value } }))}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                    placeholder="#f59e0b"
-                  />
-                </label>
-                <label className="block text-sm text-slate-600">
-                  <span className="mb-1 block font-medium text-slate-700">Accent color</span>
-                  <input
-                    value={settings.branding.accentColor || ''}
-                    onChange={(event) => setSettings((prev) => ({ ...prev, branding: { ...prev.branding, accentColor: event.target.value } }))}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
-                    placeholder="#14b8a6"
-                  />
-                </label>
+        {loading ? <SACard><SASkeleton rows={5} /></SACard> : (
+          <div className="sa-grid-2">
+            {/* Branding */}
+            <SACard title="Branding Defaults" subtitle="Platform-wide colour tokens"
+              actions={<Palette size={16} style={{ color: '#94a3b8' }} />}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                {COLORS.map(({ key, label, placeholder }) => (
+                  <div key={key} className="sa-field">
+                    <label className="sa-label">{label}</label>
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                      <div style={{ position: 'relative', flexShrink: 0 }}>
+                        <input type="color"
+                          value={settings.branding[key] || '#2563eb'}
+                          onChange={e => setSettings(p => ({ ...p, branding: { ...p.branding, [key]: e.target.value } }))}
+                          style={{ width: 38, height: 38, border: '1.5px solid #e2e8f0', borderRadius: '0.45rem',
+                            padding: 2, cursor: 'pointer', background: 'none' }} />
+                      </div>
+                      <input className="sa-input" placeholder={placeholder}
+                        value={settings.branding[key] ?? ''}
+                        onChange={e => setSettings(p => ({ ...p, branding: { ...p.branding, [key]: e.target.value } }))} />
+                    </div>
+                    {settings.branding[key] && (
+                      <div style={{ height: 4, borderRadius: 9999, marginTop: 4,
+                        background: settings.branding[key], border: '1px solid #e2e8f0' }} />
+                    )}
+                  </div>
+                ))}
               </div>
-            )}
-          </div>
+            </SACard>
 
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold text-slate-900">Policy rules</h2>
-            {loading ? (
-              <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-6 text-slate-600">Loading policies...</div>
-            ) : (
-              <label className="mt-5 block text-sm text-slate-600">
-                <span className="mb-1 block font-medium text-slate-700">Policy JSON</span>
+            {/* Policy JSON */}
+            <SACard title="Policy Rules" subtitle="Platform-wide JSON configuration"
+              actions={
+                <button className="sa-btn ghost sm" onClick={() => {
+                  setPolicyJson(JSON.stringify(settings.policies ?? {}, null, 2));
+                  setJsonError('');
+                }}>
+                  <RotateCcw size={12} /> Reset
+                </button>
+              }>
+              <div className="sa-field">
+                <label className="sa-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <FileCode size={13} /> policy.json
+                </label>
                 <textarea
                   value={policyJson}
-                  onChange={(event) => setPolicyJson(event.target.value)}
-                  className="min-h-[280px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm"
-                />
-              </label>
-            )}
+                  onChange={e => handleJsonChange(e.target.value)}
+                  className="sa-textarea"
+                  style={{
+                    minHeight: '22rem', fontFamily: "'Courier New', Courier, monospace",
+                    fontSize: '0.8rem', lineHeight: 1.6,
+                    borderColor: jsonError ? '#fca5a5' : undefined,
+                    background: jsonError ? '#fff5f5' : undefined,
+                  }} />
+                {jsonError && (
+                  <p style={{ margin: '0.25rem 0 0', fontSize: '0.75rem', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                    {jsonError}
+                  </p>
+                )}
+              </div>
+            </SACard>
           </div>
-        </div>
-
-        <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-          <button
-            onClick={handleSave}
-            disabled={saving || loading}
-            className="rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {saving ? 'Saving…' : 'Save platform settings'}
-          </button>
-        </div>
-      </div>
+        )}
+      </SAPage>
     </DashboardLayout>
   );
 }

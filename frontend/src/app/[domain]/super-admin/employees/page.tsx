@@ -2,103 +2,96 @@
 
 import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import { SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SAEmpty, SASkeleton, SASearch } from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { Users, Building2, TrendingUp } from 'lucide-react';
 
-interface EmployeeDistributionRow {
-  company: string;
-  domain: string;
-  employeeCount: number;
-}
-
-interface PlatformEmployeeAnalytics {
-  totalEmployees: number;
-  distributionByCompany: EmployeeDistributionRow[];
-}
+interface EmployeeRow { company: string; domain: string; employeeCount: number; }
+interface EmployeeAnalytics { totalEmployees: number; distributionByCompany: EmployeeRow[]; }
 
 export default function PlatformEmployeesPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
-  const apiClient = useApi();
-  const [analytics, setAnalytics] = useState<PlatformEmployeeAnalytics | null>(null);
+  const api = useApi();
+  const [data, setData] = useState<EmployeeAnalytics | null>(null);
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      setAnalytics(null);
-      setError('');
-      setLoading(false);
-      return;
-    }
+    if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+    api.get<EmployeeAnalytics>('/platform/employees')
+      .then(setData).catch(e => setError(e.message)).finally(() => setLoading(false));
+  }, [token, user?.role, api]);
 
-    let isMounted = true;
+  const rows = (data?.distributionByCompany ?? []).filter(r =>
+    r.company.toLowerCase().includes(search.toLowerCase()) ||
+    r.domain.toLowerCase().includes(search.toLowerCase())
+  );
 
-    setLoading(true);
-    setError('');
-
-    apiClient.get<PlatformEmployeeAnalytics>('/platform/employees')
-      .then((data) => {
-        if (isMounted) {
-          setAnalytics(data);
-        }
-      })
-      .catch((err) => {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load employee analytics');
-        }
-      })
-      .finally(() => {
-        if (isMounted) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [token, user?.role]);
+  const topCompany = [...(data?.distributionByCompany ?? [])].sort((a, b) => b.employeeCount - a.employeeCount)[0];
+  const avgPerCompany = data?.distributionByCompany.length
+    ? Math.round((data.totalEmployees) / data.distributionByCompany.length) : 0;
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold">Employee Overview</h1>
-            <p className="text-sm text-slate-500">Platform-wide employee counts across all approved companies.</p>
-          </div>
-          <div className="rounded-3xl bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            Total employees: {analytics?.totalEmployees ?? '—'}
-          </div>
+      <SAPage>
+        <SAPageHeader icon={<Users size={18} />} iconColor="violet"
+          title="Employees" subtitle="Platform-wide employee distribution across all active companies." />
+
+        {error && <SAAlert type="error">{error}</SAAlert>}
+
+        <div className="sa-stats-row">
+          <SAStatCard icon={<Users size={16} />} iconColor="violet"
+            value={data?.totalEmployees ?? '—'} label="Total Employees" />
+          <SAStatCard icon={<Building2 size={16} />} iconColor="blue"
+            value={data?.distributionByCompany.length ?? '—'} label="Companies with Employees" />
+          <SAStatCard icon={<TrendingUp size={16} />} iconColor="emerald"
+            value={avgPerCompany || '—'} label="Avg per Company" />
+          <SAStatCard icon={<Users size={16} />} iconColor="amber"
+            value={topCompany?.company ?? '—'} label="Largest Company"
+            sub={topCompany ? `${topCompany.employeeCount} employees` : undefined} />
         </div>
 
-        {error ? (
-          <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
-        ) : null}
-
-        {loading ? (
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 text-slate-600">Loading employee analytics...</div>
-        ) : (
-          <div className="overflow-x-auto rounded-3xl border border-slate-200 bg-white shadow-sm">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-slate-100 text-slate-700">
-                <tr>
-                  <th className="px-4 py-3">Company</th>
-                  <th className="px-4 py-3">Domain</th>
-                  <th className="px-4 py-3">Employee Count</th>
-                </tr>
-              </thead>
-              <tbody>
-                {analytics?.distributionByCompany.map((row) => (
-                  <tr key={row.domain} className="border-t border-slate-200 even:bg-slate-50">
-                    <td className="px-4 py-4 font-medium text-slate-900">{row.company}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.domain}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.employeeCount}</td>
+        <SACard title="Employee Distribution"
+          subtitle="Headcount breakdown by company"
+          actions={<SASearch value={search} onChange={setSearch} placeholder="Filter companies…" />}
+          flush>
+          {loading ? <SASkeleton rows={5} /> : (
+            <div className="sa-table-wrap">
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>#</th><th>Company</th><th>Domain</th><th>Employees</th><th>Share</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {rows.length === 0 ? (
+                    <tr><td colSpan={5}><SAEmpty icon={<Users size={20} />} title="No results" /></td></tr>
+                  ) : rows.map((r, i) => {
+                    const pct = data?.totalEmployees ? Math.round((r.employeeCount / data.totalEmployees) * 100) : 0;
+                    return (
+                      <tr key={r.domain}>
+                        <td><span className="muted">{i + 1}</span></td>
+                        <td><strong>{r.company}</strong></td>
+                        <td><span className="muted">{r.domain}</span></td>
+                        <td><strong>{r.employeeCount}</strong></td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <div style={{ flex: 1, height: 5, background: '#e2e8f0', borderRadius: 9999, overflow: 'hidden', minWidth: 60 }}>
+                              <div style={{ height: '100%', width: `${pct}%`, background: '#7c3aed', borderRadius: 9999 }} />
+                            </div>
+                            <span style={{ fontSize: '0.72rem', color: '#64748b', minWidth: 28 }}>{pct}%</span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SACard>
+      </SAPage>
     </DashboardLayout>
   );
 }

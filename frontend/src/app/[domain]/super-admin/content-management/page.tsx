@@ -2,346 +2,223 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import {
+  SAPage, SAPageHeader, SACard, SAAlert, SABadge, SAEmpty, SASkeleton,
+} from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { Sparkles, Save, Plus, FileText, Layers } from 'lucide-react';
 
-interface LandingPageContentItem {
-  section_key: string;
-  section_name: string;
+interface ContentItem {
+  section_key: string; section_name: string;
   content_value: Record<string, unknown> | string[];
-  status: string;
-  updated_at: string;
+  status: string; updated_at: string;
+}
+interface FeatureItem {
+  id: string; title: string; description: string | null;
+  image_url: string | null; icon_name: string | null;
+  order_index: number; status: string;
 }
 
-interface LandingPageFeatureItem {
-  id: string;
-  title: string;
-  description: string | null;
-  image_url: string | null;
-  icon_name: string | null;
-  order_index: number;
-  status: string;
-}
-
-const sectionDefaults: Record<string, { sectionName: string; defaultValue: Record<string, unknown> | string[] }> = {
+const SECTION_DEFAULTS: Record<string, { name: string; value: Record<string, unknown> | string[] }> = {
   hero: {
-    sectionName: 'Hero Section',
-    defaultValue: {
+    name: 'Hero Section',
+    value: {
       badge: 'Customer-ready intern operations platform',
       title: 'Manage interns, assign work, and grow talent from one modern workspace.',
       subtitle: 'A complete platform for task assignment, document sharing, attendance, analytics, and communication.',
-      ctaText: 'Get Started',
-      ctaUrl: '/register',
-      secondaryCtaText: 'Explore Features',
-      secondaryCtaUrl: '#features',
+      ctaText: 'Get Started', ctaUrl: '/register',
+      secondaryCtaText: 'Explore Features', secondaryCtaUrl: '#features',
     },
   },
   features_intro: {
-    sectionName: 'Feature Intro',
-    defaultValue: {
+    name: 'Features Intro',
+    value: {
       title: 'Everything needed to run a structured, high-impact internship program.',
       subtitle: 'From onboarding to performance reviews, this experience keeps every stakeholder aligned.',
     },
   },
   benefits: {
-    sectionName: 'Benefits',
-    defaultValue: [
-      'Reduce manual intern management overhead',
-      'Centralize task, attendance, and performance data',
-    ],
+    name: 'Benefits',
+    value: ['Reduce manual intern management overhead', 'Centralize task, attendance, and performance data'],
   },
 };
 
 export default function ContentManagementPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
-  const apiClient = useApi();
-  const [content, setContent] = useState<Record<string, LandingPageContentItem>>({});
-  const [features, setFeatures] = useState<LandingPageFeatureItem[]>([]);
+  const api = useApi();
+  const [content, setContent] = useState<Record<string, ContentItem>>({});
+  const [features, setFeatures] = useState<FeatureItem[]>([]);
+  const [activeTab, setActiveTab] = useState<'sections' | 'features'>('sections');
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState('');
+  const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      setContent({});
-      setFeatures([]);
-      setError('');
-      setMessage('');
-      setLoading(false);
-      return;
-    }
+    if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+    api.get<{ content: ContentItem[]; features: FeatureItem[] }>('/content/admin')
+      .then(d => {
+        setContent(Object.fromEntries((d.content ?? []).map(c => [c.section_key, c])));
+        setFeatures(d.features ?? []);
+      })
+      .catch(e => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [token, user?.role, api]);
 
-    let isMounted = true;
-
-    const loadData = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const data = await apiClient.get<{ content: LandingPageContentItem[]; features: LandingPageFeatureItem[] }>('/content/admin');
-        if (isMounted) {
-          setContent(Object.fromEntries((data.content || []).map((item) => [item.section_key, item])));
-          setFeatures(data.features || []);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load content management data');
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    loadData();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [token, user?.role]);
-
-  const sections = useMemo(() => Object.keys(sectionDefaults), []);
-
-  const updateSectionValue = (sectionKey: string, field: string, value: string) => {
-    const entry = content[sectionKey];
-    const currentValue = entry?.content_value || sectionDefaults[sectionKey].defaultValue;
-    const nextValue = Array.isArray(currentValue)
-      ? [...currentValue]
-      : { ...(currentValue as Record<string, unknown>) };
-
-    if (Array.isArray(nextValue)) {
-      const index = Number(field);
-      nextValue[index] = value;
-    } else {
-      nextValue[field] = value;
-    }
-
-    setContent((prev) => ({
+  const updateField = (key: string, field: string, val: string) => {
+    const current = content[key]?.content_value ?? SECTION_DEFAULTS[key].value;
+    const next = Array.isArray(current) ? [...current] : { ...(current as Record<string, unknown>) };
+    if (Array.isArray(next)) next[Number(field)] = val; else next[field] = val;
+    setContent(prev => ({
       ...prev,
-      [sectionKey]: {
-        ...(prev[sectionKey] || {
-          section_key: sectionKey,
-          section_name: sectionDefaults[sectionKey].sectionName,
-          content_value: nextValue,
-          status: 'DRAFT',
-          updated_at: new Date().toISOString(),
-        }),
-        content_value: nextValue,
-      },
+      [key]: { ...(prev[key] ?? { section_key: key, section_name: SECTION_DEFAULTS[key].name, status: 'DRAFT', updated_at: '' }), content_value: next as Record<string, unknown> },
     }));
   };
 
-  const saveSection = async (sectionKey: string) => {
-    const entry = content[sectionKey];
-    if (!entry) return;
-
-    setSaving(true);
-    setMessage('');
-    setError('');
+  const saveSection = async (key: string) => {
+    const entry = content[key]; if (!entry) return;
+    setSaving(key);
     try {
-      await apiClient.post('/content/admin/content', {
-        sectionKey,
-        sectionName: sectionDefaults[sectionKey].sectionName,
-        contentValue: entry.content_value,
-        status: 'PUBLISHED',
-      });
-      setMessage(`Saved ${sectionDefaults[sectionKey].sectionName}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save content');
-    } finally {
-      setSaving(false);
-    }
+      await api.post('/content/admin/content', { sectionKey: key, sectionName: SECTION_DEFAULTS[key].name, contentValue: entry.content_value, status: 'PUBLISHED' });
+      setMsg(`"${SECTION_DEFAULTS[key].name}" published.`);
+      setContent(prev => ({ ...prev, [key]: { ...prev[key], status: 'PUBLISHED' } }));
+    } catch (e) { setError(e instanceof Error ? e.message : 'Save failed'); }
+    finally { setSaving(''); }
   };
 
-  const saveFeature = async (feature: LandingPageFeatureItem) => {
-    setSaving(true);
-    setMessage('');
-    setError('');
+  const saveFeature = async (f: FeatureItem, idx: number) => {
+    setSaving(`feat-${idx}`);
     try {
-      if (feature.id) {
-        await apiClient.put(`/content/admin/features/${feature.id}`, {
-          title: feature.title,
-          description: feature.description,
-          imageUrl: feature.image_url,
-          iconName: feature.icon_name,
-          orderIndex: feature.order_index,
-          status: 'PUBLISHED',
-        });
+      if (f.id) {
+        await api.put(`/content/admin/features/${f.id}`, { title: f.title, description: f.description, iconName: f.icon_name, orderIndex: f.order_index, status: 'PUBLISHED' });
       } else {
-        await apiClient.post('/content/admin/features', {
-          title: feature.title,
-          description: feature.description,
-          imageUrl: feature.image_url,
-          iconName: feature.icon_name,
-          orderIndex: feature.order_index,
-          status: 'PUBLISHED',
-        });
+        const created = await api.post<FeatureItem>('/content/admin/features', { title: f.title, description: f.description, iconName: f.icon_name, orderIndex: f.order_index, status: 'PUBLISHED' });
+        setFeatures(prev => prev.map((item, i) => i === idx ? created : item));
       }
-      setMessage('Feature saved successfully.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save feature');
-    } finally {
-      setSaving(false);
-    }
+      setMsg('Feature saved.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Save failed'); }
+    finally { setSaving(''); }
   };
 
-  const addFeature = () => {
-    setFeatures((current) => [
-      ...current,
-      {
-        id: '',
-        title: 'New Feature',
-        description: 'Describe the new capability.',
-        image_url: null,
-        icon_name: 'Sparkles',
-        order_index: current.length,
-        status: 'DRAFT',
-      },
-    ]);
-  };
-
-  if (loading) {
-    return (
-      <DashboardLayout domain={params.domain}>
-        <div className="rounded-3xl border border-slate-200 bg-white p-6 text-slate-600">Loading content management...</div>
-      </DashboardLayout>
-    );
-  }
+  const sections = useMemo(() => Object.keys(SECTION_DEFAULTS), []);
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold">Content Management</h1>
-          <p className="text-sm text-slate-500">Edit platform landing page content, feature blocks, and brand messaging.</p>
-        </div>
+      <SAPage>
+        <SAPageHeader icon={<Sparkles size={18} />} iconColor="violet"
+          title="Content Management"
+          subtitle="Edit landing page sections, hero content, features, and platform messaging."
+          >
+          <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: '0.5rem', padding: '0.2rem' }}>
+            {(['sections', 'features'] as const).map(t => (
+              <button key={t} onClick={() => setActiveTab(t)}
+                style={{
+                  padding: '0.35rem 0.9rem', borderRadius: '0.4rem', border: 'none', cursor: 'pointer',
+                  fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit',
+                  background: activeTab === t ? '#fff' : 'transparent',
+                  color: activeTab === t ? '#0f172a' : '#64748b',
+                  boxShadow: activeTab === t ? '0 1px 3px rgba(15,23,42,0.08)' : 'none',
+                }}>
+                {t === 'sections' ? <><FileText size={13} style={{ marginRight: 5, verticalAlign: -2 }} />Sections</> : <><Layers size={13} style={{ marginRight: 5, verticalAlign: -2 }} />Features</>}
+              </button>
+            ))}
+          </div>
+        </SAPageHeader>
 
-        {message ? <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div> : null}
-        {error ? <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
+        {msg && <SAAlert type="success">{msg}</SAAlert>}
+        {error && <SAAlert type="error">{error}</SAAlert>}
 
-        <div className="grid gap-6 xl:grid-cols-[1fr_0.9fr]">
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900">Content sections</h2>
-                <p className="text-sm text-slate-500">Maintain the headline, hero, and benefits content that customers see first.</p>
-              </div>
-            </div>
-
-            <div className="mt-6 space-y-5">
-              {sections.map((sectionKey) => {
-                const section = sectionDefaults[sectionKey];
-                const entry = content[sectionKey];
-                const current = entry?.content_value ?? section.defaultValue;
-
-                return (
-                  <div key={sectionKey} className="rounded-3xl border border-slate-200 bg-slate-50 p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-slate-900">{section.sectionName}</p>
-                        <p className="text-xs uppercase tracking-[0.2em] text-slate-500">{sectionKey}</p>
-                      </div>
-                      <button
-                        onClick={() => saveSection(sectionKey)}
-                        className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
-                        disabled={saving}
-                      >
-                        Save
+        {loading ? <SACard><SASkeleton rows={6} /></SACard> : activeTab === 'sections' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            {sections.map(key => {
+              const def = SECTION_DEFAULTS[key];
+              const entry = content[key];
+              const current = entry?.content_value ?? def.value;
+              return (
+                <SACard key={key}
+                  title={def.name}
+                  subtitle={`Key: ${key}`}
+                  actions={
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      {entry && <SABadge status={entry.status} />}
+                      <button className="sa-btn primary sm" disabled={saving === key}
+                        onClick={() => saveSection(key)}>
+                        <Save size={12} /> {saving === key ? 'Saving…' : 'Publish'}
                       </button>
                     </div>
-
-                    <div className="mt-4 grid gap-4">
-                      {Array.isArray(current)
-                        ? current.map((entryValue, index) => (
-                            <label key={index} className="space-y-1 text-sm text-slate-600">
-                              <span className="font-medium text-slate-700">Benefit {index + 1}</span>
-                              <input
-                                value={String(entryValue)}
-                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
-                                onChange={(event) => updateSectionValue(sectionKey, String(index), event.target.value)}
-                              />
-                            </label>
-                          ))
-                        : Object.entries(current as Record<string, unknown>).map(([key, value]) => (
-                            <label key={key} className="space-y-1 text-sm text-slate-600">
-                              <span className="font-medium text-slate-700">{key}</span>
-                              <input
-                                value={String(value ?? '')}
-                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
-                                onChange={(event) => updateSectionValue(sectionKey, key, event.target.value)}
-                              />
-                            </label>
-                          ))}
+                  }>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
+                    {Array.isArray(current)
+                      ? current.map((v, i) => (
+                        <div key={i} className="sa-field" style={{ gridColumn: 'span 2' }}>
+                          <label className="sa-label">Benefit {i + 1}</label>
+                          <input className="sa-input" value={String(v)}
+                            onChange={e => updateField(key, String(i), e.target.value)} />
+                        </div>
+                      ))
+                      : Object.entries(current as Record<string, unknown>).map(([k, v]) => (
+                        <div key={k} className="sa-field"
+                          style={{ gridColumn: String(v).length > 60 ? 'span 2' : 'span 1' }}>
+                          <label className="sa-label">{k}</label>
+                          {String(v).length > 80
+                            ? <textarea className="sa-textarea" value={String(v ?? '')}
+                                onChange={e => updateField(key, k, e.target.value)} />
+                            : <input className="sa-input" value={String(v ?? '')}
+                                onChange={e => updateField(key, k, e.target.value)} />}
+                        </div>
+                      ))}
+                  </div>
+                </SACard>
+              );
+            })}
+          </div>
+        ) : (
+          <SACard title="Platform Features" subtitle="Feature cards shown on the landing page"
+            actions={
+              <button className="sa-btn primary sm" onClick={() => setFeatures(prev => [
+                ...prev, { id: '', title: 'New Feature', description: 'Describe this capability.', image_url: null, icon_name: 'Sparkles', order_index: prev.length, status: 'DRAFT' }
+              ])}>
+                <Plus size={12} /> Add Feature
+              </button>
+            }>
+            {features.length === 0 ? (
+              <SAEmpty icon={<Sparkles size={20} />} title="No features yet"
+                sub="Add your first feature card to display on the landing page." />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                {features.map((f, i) => (
+                  <div key={f.id || i} style={{ border: '1px solid #e2e8f0', borderRadius: '0.65rem', padding: '1rem', background: '#f8fafc' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                      <div className="sa-field">
+                        <label className="sa-label">Title</label>
+                        <input className="sa-input" value={f.title}
+                          onChange={e => setFeatures(prev => prev.map((item, idx) => idx === i ? { ...item, title: e.target.value } : item))} />
+                      </div>
+                      <div className="sa-field">
+                        <label className="sa-label">Icon name</label>
+                        <input className="sa-input" value={f.icon_name ?? ''}
+                          onChange={e => setFeatures(prev => prev.map((item, idx) => idx === i ? { ...item, icon_name: e.target.value } : item))} />
+                      </div>
+                      <div className="sa-field" style={{ gridColumn: 'span 2' }}>
+                        <label className="sa-label">Description</label>
+                        <textarea className="sa-textarea" value={f.description ?? ''}
+                          onChange={e => setFeatures(prev => prev.map((item, idx) => idx === i ? { ...item, description: e.target.value } : item))} />
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <SABadge status={f.status} />
+                      <button className="sa-btn primary sm" disabled={saving === `feat-${i}`}
+                        onClick={() => saveFeature(f, i)}>
+                        <Save size={12} /> {saving === `feat-${i}` ? 'Saving…' : 'Publish'}
+                      </button>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900">Platform features</h2>
-                <p className="text-sm text-slate-500">Manage the feature cards displayed on the platform landing page.</p>
+                ))}
               </div>
-              <button onClick={addFeature} className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Add feature</button>
-            </div>
-
-            <div className="mt-6 space-y-4">
-              {features.map((feature, index) => (
-                <div key={feature.id || `${feature.title}-${index}`} className="rounded-3xl border border-slate-200 bg-slate-50 p-4">
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <label className="space-y-1 text-sm text-slate-600">
-                      <span className="font-medium text-slate-700">Title</span>
-                      <input
-                        value={feature.title}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
-                        onChange={(event) =>
-                          setFeatures((current) => current.map((item, itemIndex) =>
-                            itemIndex === index ? { ...item, title: event.target.value } : item
-                          ))
-                        }
-                      />
-                    </label>
-                    <label className="space-y-1 text-sm text-slate-600">
-                      <span className="font-medium text-slate-700">Icon</span>
-                      <input
-                        value={feature.icon_name || ''}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
-                        onChange={(event) =>
-                          setFeatures((current) => current.map((item, itemIndex) =>
-                            itemIndex === index ? { ...item, icon_name: event.target.value } : item
-                          ))
-                        }
-                      />
-                    </label>
-                  </div>
-                  <label className="space-y-1 text-sm text-slate-600">
-                    <span className="font-medium text-slate-700">Description</span>
-                    <textarea
-                      value={feature.description || ''}
-                      className="min-h-[120px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
-                      onChange={(event) =>
-                        setFeatures((current) => current.map((item, itemIndex) =>
-                          itemIndex === index ? { ...item, description: event.target.value } : item
-                        ))
-                      }
-                    />
-                  </label>
-                  <button
-                    onClick={() => saveFeature(feature)}
-                    className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
-                    disabled={saving}
-                  >
-                    Save feature
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
+            )}
+          </SACard>
+        )}
+      </SAPage>
     </DashboardLayout>
   );
 }

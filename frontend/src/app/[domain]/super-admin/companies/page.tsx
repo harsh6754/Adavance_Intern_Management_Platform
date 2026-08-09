@@ -2,341 +2,232 @@
 
 import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import {
+  SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton, SASearch,
+} from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
+import {
+  Building2, Users, GraduationCap, CheckCircle2, FileText,
+  ExternalLink, AlertCircle, RefreshCw, Shield,
+} from 'lucide-react';
 
 interface CompanyRow {
-  id: string;
-  name: string;
-  domain: string;
-  companyCode?: string;
-  status: string;
-  registrationDate: string;
-  updatedAt: string;
-  employeeCount: number;
-  internCount: number;
-  totalUsers: number;
+  id: string; name: string; domain: string; companyCode?: string;
+  status: string; registrationDate: string; updatedAt: string;
+  employeeCount: number; internCount: number; totalUsers: number;
 }
-
-interface CompanyDocumentVersion {
-  id: string;
-  company_document_id: string;
-  version_number: number;
-  file_name: string | null;
-  file_url: string;
-  mime_type: string | null;
-  submitted_by: string | null;
-  submitted_at: string;
-  reviewed_by: string | null;
-  reviewed_at: string | null;
-  review_status: string;
-  review_notes: string | null;
-  created_at: string;
+interface DocVersion {
+  id: string; version_number: number; file_name: string | null;
+  file_url: string; submitted_at: string; review_status: string;
 }
-
-interface CompanyDocument {
-  id: string;
-  company_id: string;
-  document_type: string;
-  document_name: string;
-  is_required: boolean;
-  status: string;
-  current_version: number;
-  latest_file_name: string | null;
-  latest_file_url: string | null;
-  latest_mime_type: string | null;
-  submitted_by: string | null;
-  submitted_at: string | null;
-  reviewed_by: string | null;
-  reviewed_at: string | null;
-  review_notes: string | null;
-  versions: CompanyDocumentVersion[];
+interface CompanyDoc {
+  id: string; document_type: string; document_name: string;
+  is_required: boolean; status: string; latest_file_url: string | null;
+  latest_file_name: string | null; versions: DocVersion[];
 }
-
-interface CompanyDocumentReview {
-  company: {
-    id: string;
-    name: string;
-    domain: string;
-    companyCode: string;
-    status: string;
-  };
-  documents: CompanyDocument[];
-  summary: {
-    totalDocuments: number;
-    requiredDocuments: number;
-    verifiedRequiredDocuments: number;
-    canApprove: boolean;
-  };
+interface DocReview {
+  company: { id: string; name: string; domain: string; companyCode: string; status: string };
+  documents: CompanyDoc[];
+  summary: { totalDocuments: number; requiredDocuments: number; verifiedRequiredDocuments: number; canApprove: boolean };
 }
-
-const statusStyles: Record<string, string> = {
-  PENDING: 'bg-slate-100 text-slate-700',
-  SUBMITTED: 'bg-blue-100 text-blue-700',
-  UNDER_REVIEW: 'bg-amber-100 text-amber-700',
-  VERIFIED: 'bg-emerald-100 text-emerald-700',
-  REJECTED: 'bg-red-100 text-red-700',
-  REUPLOAD_REQUESTED: 'bg-orange-100 text-orange-700',
-  ACTIVE: 'bg-emerald-100 text-emerald-700',
-  REJECTED_COMPANY: 'bg-red-100 text-red-700',
-};
 
 export default function PlatformCompaniesPage({ params }: { params: { domain: string } }) {
   const { user, token } = useAuth();
-  const apiClient = useApi();
+  const api = useApi();
   const [companies, setCompanies] = useState<CompanyRow[]>([]);
-  const [selectedDomain, setSelectedDomain] = useState<string | null>(null);
-  const [companyReview, setCompanyReview] = useState<CompanyDocumentReview | null>(null);
+  const [filtered, setFiltered] = useState<CompanyRow[]>([]);
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [review, setReview] = useState<DocReview | null>(null);
   const [loading, setLoading] = useState(true);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [error, setError] = useState('');
-  const [reviewMessage, setReviewMessage] = useState('');
+  const [msg, setMsg] = useState('');
 
   useEffect(() => {
-    if (user?.role !== 'PLATFORM_ADMIN') {
-      setCompanies([]);
-      setError('');
-      setLoading(false);
-      return;
-    }
-
-    let isMounted = true;
-
-    setLoading(true);
-    setError('');
-
-    apiClient.get<CompanyRow[]>('/platform/companies')
-      .then((data) => {
-        if (isMounted) {
-          setCompanies(data || []);
-          if (data?.[0]?.domain && !selectedDomain) {
-            setSelectedDomain(data[0].domain);
-          }
-        }
-      })
-      .catch((err) => {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load companies');
-        }
-      })
-      .finally(() => {
-        if (isMounted) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [token, user?.role]);
+    if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+    api.get<CompanyRow[]>('/platform/companies')
+      .then(d => { const list = d || []; setCompanies(list); setFiltered(list); if (list[0]) setSelected(list[0].domain); })
+      .catch(e => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [token, user?.role, api]);
 
   useEffect(() => {
-    if (!selectedDomain) {
-      setCompanyReview(null);
-      return;
-    }
+    const q = search.toLowerCase();
+    setFiltered(companies.filter(c => c.name.toLowerCase().includes(q) || c.domain.toLowerCase().includes(q)));
+  }, [search, companies]);
 
-    let isMounted = true;
+  useEffect(() => {
+    if (!selected) { setReview(null); return; }
     setReviewLoading(true);
-    setReviewMessage('');
+    api.get<DocReview>(`/company/${selected}/documents`)
+      .then(setReview).catch(e => setMsg(e.message)).finally(() => setReviewLoading(false));
+  }, [selected, api]);
 
-    apiClient.get<CompanyDocumentReview>(`/company/${selectedDomain}/documents`)
-      .then((data) => {
-        if (isMounted) {
-          setCompanyReview(data);
-        }
-      })
-      .catch((err) => {
-        if (isMounted) {
-          setReviewMessage(err instanceof Error ? err.message : 'Failed to load company verification records');
-        }
-      })
-      .finally(() => {
-        if (isMounted) {
-          setReviewLoading(false);
-        }
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [apiClient, selectedDomain]);
-
-  const updateDocumentStatus = async (documentId: string, status: 'VERIFIED' | 'REJECTED' | 'REUPLOAD_REQUESTED') => {
-    if (!selectedDomain) return;
-
+  const updateDoc = async (docId: string, status: 'VERIFIED' | 'REJECTED' | 'REUPLOAD_REQUESTED') => {
+    if (!selected) return;
     try {
-      const payload = { status, reviewNotes: status === 'REJECTED' ? 'Document does not meet the required verification criteria.' : 'Document verified successfully.' };
-      await apiClient.patch(`/company/${selectedDomain}/documents/${documentId}/status`, payload);
-      setReviewMessage('Document review updated successfully.');
-      const refreshed = await apiClient.get<CompanyDocumentReview>(`/company/${selectedDomain}/documents`);
-      setCompanyReview(refreshed);
-    } catch (err) {
-      setReviewMessage(err instanceof Error ? err.message : 'Failed to update review status');
-    }
+      await api.patch(`/company/${selected}/documents/${docId}/status`, {
+        status, reviewNotes: status === 'VERIFIED' ? 'Document verified.' : 'Document requires attention.',
+      });
+      setMsg('Document status updated.');
+      const r = await api.get<DocReview>(`/company/${selected}/documents`);
+      setReview(r);
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); }
   };
 
   const activateCompany = async () => {
-    if (!selectedDomain) return;
-
+    if (!selected) return;
     try {
-      await apiClient.patch(`/company/${selectedDomain}/status`, { status: 'ACTIVE' });
-      setReviewMessage('Company activated successfully.');
-      const refreshed = await apiClient.get<CompanyDocumentReview>(`/company/${selectedDomain}/documents`);
-      const companyList = await apiClient.get<CompanyRow[]>('/platform/companies');
-      setCompanyReview(refreshed);
-      setCompanies(companyList || []);
-    } catch (err) {
-      setReviewMessage(err instanceof Error ? err.message : 'Failed to activate company');
-    }
+      await api.patch(`/company/${selected}/status`, { status: 'ACTIVE' });
+      setMsg('Company activated successfully.');
+      const [r, list] = await Promise.all([
+        api.get<DocReview>(`/company/${selected}/documents`),
+        api.get<CompanyRow[]>('/platform/companies'),
+      ]);
+      setReview(r); setCompanies(list || []);
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); }
   };
+
+  const total = companies.length;
+  const active = companies.filter(c => c.status === 'ACTIVE').length;
+  const pending = companies.filter(c => c.status === 'PENDING').length;
+  const totalEmp = companies.reduce((s, c) => s + (c.employeeCount || 0), 0);
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold">Companies</h1>
-            <p className="text-sm text-slate-500">Review company onboarding and verify each uploaded compliance document.</p>
-          </div>
-          <div className="rounded-3xl bg-slate-50 px-4 py-3 text-sm text-slate-600">Total companies: {companies.length}</div>
+      <SAPage>
+        <SAPageHeader icon={<Building2 size={18} />} iconColor="blue"
+          title="Companies" subtitle="Review onboarding requests, verify documents, and manage company access.">
+          <div className="sa-stat-label" style={{ color: '#64748b' }}>{total} total companies</div>
+        </SAPageHeader>
+
+        {error && <SAAlert type="error">{error}</SAAlert>}
+        {msg && <SAAlert type="success">{msg}</SAAlert>}
+
+        <div className="sa-stats-row">
+          <SAStatCard icon={<Building2 size={16} />} iconColor="blue" value={total} label="Total Companies" />
+          <SAStatCard icon={<CheckCircle2 size={16} />} iconColor="emerald" value={active} label="Active" />
+          <SAStatCard icon={<AlertCircle size={16} />} iconColor="amber" value={pending} label="Pending Review" />
+          <SAStatCard icon={<Users size={16} />} iconColor="violet" value={totalEmp} label="Total Employees" />
         </div>
 
-        {error ? (
-          <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
-        ) : null}
-
         {loading ? (
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 text-slate-600">Loading companies...</div>
+          <SACard><SASkeleton rows={6} /></SACard>
         ) : (
-          <div className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
-            <div className="overflow-x-auto rounded-3xl border border-slate-200 bg-white shadow-sm">
-              <table className="min-w-full text-left text-sm">
-                <thead className="bg-slate-100 text-slate-700">
-                  <tr>
-                    <th className="px-4 py-3">Company</th>
-                    <th className="px-4 py-3">Domain</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Employees</th>
-                    <th className="px-4 py-3">Interns</th>
-                    <th className="px-4 py-3">Users</th>
-                    <th className="px-4 py-3">Registered</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {companies.map((company) => (
-                    <tr
-                      key={company.id}
-                      onClick={() => setSelectedDomain(company.domain)}
-                      className={`cursor-pointer border-t border-slate-200 even:bg-slate-50 ${selectedDomain === company.domain ? 'bg-blue-50' : ''}`}
-                    >
-                      <td className="px-4 py-4 font-medium text-slate-900">{company.name}</td>
-                      <td className="px-4 py-4 text-slate-600">{company.domain}</td>
-                      <td className="px-4 py-4">
-                        <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] ${statusStyles[company.status] || 'bg-slate-100 text-slate-700'}`}>
-                          {company.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-4 text-slate-600">{company.employeeCount}</td>
-                      <td className="px-4 py-4 text-slate-600">{company.internCount}</td>
-                      <td className="px-4 py-4 text-slate-600">{company.totalUsers}</td>
-                      <td className="px-4 py-4 text-slate-600">{new Date(company.registrationDate).toLocaleDateString()}</td>
+          <div className="sa-split">
+            {/* company list */}
+            <SACard title="All Companies" subtitle="Click a row to review its documents"
+              actions={<SASearch value={search} onChange={setSearch} placeholder="Search companies…" />}
+              flush>
+              <div className="sa-table-wrap">
+                <table className="sa-table">
+                  <thead>
+                    <tr>
+                      <th>Company</th><th>Status</th><th>Employees</th>
+                      <th>Interns</th><th>Registered</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="mb-4 flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-semibold text-slate-900">Verification Review</h2>
-                  <p className="text-sm text-slate-500">Document-level approval flow</p>
-                </div>
-                {companyReview ? (
-                  <button
-                    className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-emerald-300"
-                    onClick={activateCompany}
-                    disabled={!companyReview.summary.canApprove}
-                  >
-                    Activate company
-                  </button>
-                ) : null}
+                  </thead>
+                  <tbody>
+                    {filtered.length === 0 ? (
+                      <tr><td colSpan={5}>
+                        <SAEmpty icon={<Building2 size={20} />} title="No companies found" />
+                      </td></tr>
+                    ) : filtered.map(co => (
+                      <tr key={co.id} className={selected === co.domain ? 'selected' : ''}
+                        onClick={() => setSelected(co.domain)}
+                        style={{ cursor: 'pointer' }}>
+                        <td>
+                          <strong>{co.name}</strong>
+                          <div className="muted">{co.domain}</div>
+                        </td>
+                        <td><SABadge status={co.status} /></td>
+                        <td>{co.employeeCount}</td>
+                        <td>{co.internCount}</td>
+                        <td><span className="muted">{new Date(co.registrationDate).toLocaleDateString()}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
+            </SACard>
 
-              {reviewMessage ? (
-                <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-700">{reviewMessage}</div>
-              ) : null}
-
+            {/* document review panel */}
+            <SACard
+              title="Document Review"
+              subtitle={review ? review.company.name : 'Select a company'}
+              actions={review ? (
+                <button className="sa-btn emerald sm"
+                  disabled={!review.summary.canApprove} onClick={activateCompany}>
+                  <Shield size={12} /> Activate
+                </button>
+              ) : undefined}>
               {reviewLoading ? (
-                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-600">Loading document verification checklist...</div>
-              ) : companyReview ? (
-                <div className="space-y-5">
-                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-slate-900">{companyReview.company.name}</p>
-                        <p className="text-sm text-slate-500">{companyReview.company.domain} • {companyReview.company.companyCode}</p>
+                <SASkeleton rows={4} />
+              ) : !review ? (
+                <SAEmpty icon={<FileText size={20} />} title="No company selected"
+                  sub="Click a company in the table to load its documents." />
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                  {/* summary pills */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.6rem' }}>
+                    {[
+                      { label: 'Total', val: review.summary.totalDocuments },
+                      { label: 'Required', val: review.summary.requiredDocuments },
+                      { label: 'Verified', val: review.summary.verifiedRequiredDocuments },
+                    ].map(s => (
+                      <div key={s.label} style={{ textAlign: 'center', padding: '0.6rem', background: '#f8fafc',
+                        border: '1px solid #e2e8f0', borderRadius: '0.5rem' }}>
+                        <p style={{ margin: 0, fontSize: '1.2rem', fontWeight: 700, color: '#0f172a' }}>{s.val}</p>
+                        <p style={{ margin: 0, fontSize: '0.68rem', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{s.label}</p>
                       </div>
-                      <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] ${statusStyles[companyReview.company.status] || 'bg-slate-100 text-slate-700'}`}>
-                        {companyReview.company.status}
-                      </span>
-                    </div>
-                    <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs text-slate-600">
-                      <div className="rounded-xl bg-white p-2">
-                        <div className="text-lg font-bold text-slate-900">{companyReview.summary.totalDocuments}</div>
-                        <div>Total</div>
-                      </div>
-                      <div className="rounded-xl bg-white p-2">
-                        <div className="text-lg font-bold text-slate-900">{companyReview.summary.requiredDocuments}</div>
-                        <div>Required</div>
-                      </div>
-                      <div className="rounded-xl bg-white p-2">
-                        <div className="text-lg font-bold text-slate-900">{companyReview.summary.verifiedRequiredDocuments}</div>
-                        <div>Verified</div>
-                      </div>
-                    </div>
+                    ))}
                   </div>
 
-                  {companyReview.documents.map((doc) => (
-                    <div key={doc.id} className="rounded-2xl border border-slate-200 p-4">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  {/* document cards */}
+                  {review.documents.map(doc => (
+                    <div key={doc.id} style={{ border: '1px solid #e2e8f0', borderRadius: '0.65rem', overflow: 'hidden' }}>
+                      <div style={{ padding: '0.75rem 1rem', background: '#f8fafc',
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                         <div>
-                          <p className="font-semibold text-slate-900">{doc.document_name}</p>
-                          <p className="text-xs uppercase tracking-[0.2em] text-slate-500">{doc.document_type}</p>
+                          <p style={{ margin: 0, fontWeight: 600, fontSize: '0.84rem', color: '#0f172a' }}>{doc.document_name}</p>
+                          <p style={{ margin: 0, fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{doc.document_type}</p>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] ${statusStyles[doc.status] || 'bg-slate-100 text-slate-700'}`}>
-                            {doc.status}
-                          </span>
-                          {doc.is_required ? <span className="rounded-full bg-red-50 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-red-600">Required</span> : <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-600">Optional</span>}
+                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                          <SABadge status={doc.status} />
+                          {doc.is_required
+                            ? <span className="sa-badge required">Required</span>
+                            : <span className="sa-badge optional">Optional</span>}
                         </div>
                       </div>
-
-                      {doc.latest_file_url ? (
-                        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
-                          <p className="font-medium text-slate-700">Latest submission</p>
-                          <p className="mt-1">{doc.latest_file_name || 'Uploaded file'}</p>
-                          <a href={doc.latest_file_url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-blue-600 hover:underline">Open document</a>
+                      <div style={{ padding: '0.75rem 1rem' }}>
+                        {doc.latest_file_url ? (
+                          <a href={doc.latest_file_url} target="_blank" rel="noreferrer"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                              fontSize: '0.78rem', color: '#2563eb', textDecoration: 'none', marginBottom: '0.6rem' }}>
+                            <ExternalLink size={12} /> {doc.latest_file_name || 'View document'}
+                          </a>
+                        ) : (
+                          <p style={{ fontSize: '0.78rem', color: '#94a3b8', marginBottom: '0.6rem' }}>No file uploaded yet</p>
+                        )}
+                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <button className="sa-btn emerald sm" onClick={() => updateDoc(doc.id, 'VERIFIED')}>
+                            <CheckCircle2 size={11} /> Verify
+                          </button>
+                          <button className="sa-btn red sm" onClick={() => updateDoc(doc.id, 'REJECTED')}>Reject</button>
+                          <button className="sa-btn amber sm" onClick={() => updateDoc(doc.id, 'REUPLOAD_REQUESTED')}>
+                            <RefreshCw size={11} /> Re-upload
+                          </button>
                         </div>
-                      ) : (
-                        <div className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-3 text-sm text-slate-500">No file uploaded yet.</div>
-                      )}
-
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        <button onClick={() => updateDocumentStatus(doc.id, 'VERIFIED')} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white">Verify</button>
-                        <button onClick={() => updateDocumentStatus(doc.id, 'REJECTED')} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white">Reject</button>
-                        <button onClick={() => updateDocumentStatus(doc.id, 'REUPLOAD_REQUESTED')} className="rounded-lg bg-amber-600 px-3 py-2 text-sm font-medium text-white">Request re-upload</button>
                       </div>
                     </div>
                   ))}
                 </div>
-              ) : (
-                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-600">Select a company to review its document verification checklist.</div>
               )}
-            </div>
+            </SACard>
           </div>
         )}
-      </div>
+      </SAPage>
     </DashboardLayout>
   );
 }
