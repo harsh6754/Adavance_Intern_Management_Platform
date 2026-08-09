@@ -28,6 +28,7 @@ const tenantNavItems: NavItem[] = [
   { href: 'employees', label: 'Employees', icon: Users, minRole: 3 },
   { href: 'departments-teams', label: 'Departments & Teams', icon: Building2, minRole: 1, requiredPermission: ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'] },
   { href: 'online-sessions', label: 'Online Sessions', icon: Video, minRole: 1, requiredPermission: 'CONDUCT_ONLINE_SESSION' },
+  { href: 'notifications', label: 'Notifications', icon: Bell, minRole: 1 },
   { href: 'settings', label: 'Settings', icon: Settings, minRole: 6 },
   { href: 'super-admin', label: 'Super Admin', icon: ShieldCheck, minRole: 7 },
 ];
@@ -86,8 +87,8 @@ export function DashboardLayout({ domain, children }: { domain: string; children
   };
 
   return (
-    <div className="min-h-screen bg-slate-50/70 lg:flex">
-      <aside className={clsx('fixed inset-y-0 left-0 z-30 w-72 border-r border-slate-200 bg-white shadow-sm transition-transform duration-200 lg:static lg:translate-x-0', mobileOpen ? 'translate-x-0' : '-translate-x-full')}>
+    <div className="h-screen overflow-hidden bg-slate-50/70 lg:flex">
+      <aside className={clsx('fixed inset-y-0 left-0 z-30 h-screen w-72 overflow-hidden border-r border-slate-200 bg-white shadow-sm transition-transform duration-200 lg:static lg:translate-x-0 lg:h-screen', mobileOpen ? 'translate-x-0' : '-translate-x-full')}>
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between border-b border-slate-200 p-5">
             <div className="flex items-center gap-2">
@@ -106,7 +107,7 @@ export function DashboardLayout({ domain, children }: { domain: string; children
             </button>
           </div>
 
-          <nav className="flex-1 space-y-1 p-3">
+          <nav className="flex-1 space-y-1 overflow-hidden p-3">
             {navItems
               .filter((item) => {
                 if ('minRole' in item && item.minRole && userLevel < item.minRole) return false;
@@ -119,7 +120,11 @@ export function DashboardLayout({ domain, children }: { domain: string; children
               })
               .map(({ href, label, icon: Icon }) => {
                 const path = `/${domain}/${href}`;
-                const active = pathname === path || pathname.startsWith(`${path}/`);
+                const isDashboardRoot = href === 'super-admin';
+                const active = isDashboardRoot
+                  ? pathname === path
+                  : pathname === path || pathname.startsWith(`${path}/`);
+
                 return (
                   <Link
                     key={href}
@@ -146,8 +151,8 @@ export function DashboardLayout({ domain, children }: { domain: string; children
         </div>
       </aside>
 
-      <main className="flex-1 overflow-auto">
-        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 px-4 py-3 shadow-sm backdrop-blur sm:px-6 lg:px-8">
+      <main className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="sticky top-0 z-20 shrink-0 border-b border-slate-200 bg-white/90 px-4 py-3 shadow-sm backdrop-blur sm:px-6 lg:px-8">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <button className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden" onClick={() => setMobileOpen(true)}>
@@ -168,7 +173,7 @@ export function DashboardLayout({ domain, children }: { domain: string; children
             </div>
           </div>
         </header>
-        <div className="p-4 sm:p-6 lg:p-8">{children}</div>
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">{children}</div>
       </main>
     </div>
   );

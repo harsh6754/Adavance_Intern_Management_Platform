@@ -9,8 +9,10 @@ import { useApi, useAuth } from '@/lib/auth-context';
 import { Bell, Send, Info, AlertTriangle, Zap, MessageSquare } from 'lucide-react';
 
 interface PlatformNotification {
+  id?: string;
   company: string; domain: string; status: string;
   message: string; action: string; timestamp: string;
+  is_active?: boolean;
 }
 
 const TYPE_ICONS: Record<string, React.ReactNode> = {
@@ -47,8 +49,26 @@ export default function NotificationsPage({ params }: { params: { domain: string
       const res = await api.post<{ message: string; recipientCount: number }>('/platform/notifications/broadcast', broadcast);
       setMsg(`${res.message} Delivered to ${res.recipientCount} recipients.`);
       setBroadcast({ title: '', message: '', type: 'INFO' });
+      const fresh = await api.get<{ notifications: PlatformNotification[] }>('/platform/notifications');
+      setNotifications(fresh.notifications ?? []);
     } catch (e) { setError(e instanceof Error ? e.message : 'Broadcast failed'); }
     finally { setSending(false); }
+  };
+
+  const disableNotification = async (id: string) => {
+    try {
+      await api.patch(`/platform/notifications/${id}/status`, { isActive: false });
+      setNotifications(prev => prev.map(n => n.id === id ? { ...n, status: 'INACTIVE' } : n));
+      setMsg('Notification disabled.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable notification'); }
+  };
+
+  const deleteNotification = async (id: string) => {
+    try {
+      await api.delete(`/platform/notifications/${id}`);
+      setNotifications(prev => prev.filter(n => n.id !== id));
+      setMsg('Notification deleted.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not delete notification'); }
   };
 
   return (
@@ -60,16 +80,21 @@ export default function NotificationsPage({ params }: { params: { domain: string
         {msg && <SAAlert type="success">{msg}</SAAlert>}
         {error && <SAAlert type="error">{error}</SAAlert>}
 
-        <div className="sa-stats-row">
-          <SAStatCard icon={<Bell size={16} />} iconColor="amber"
-            value={notifications.length} label="Total Notifications" />
-          <SAStatCard icon={<Info size={16} />} iconColor="blue"
-            value={notifications.filter(n => n.status === 'INFO' || n.action === 'INFO').length} label="Info" />
-          <SAStatCard icon={<AlertTriangle size={16} />} iconColor="amber"
-            value={notifications.filter(n => n.status === 'WARNING').length} label="Warnings" />
-          <SAStatCard icon={<Zap size={16} />} iconColor="rose"
-            value={notifications.filter(n => n.status === 'ALERT').length} label="Alerts" />
-        </div>
+        {notifications.length > 0 ? (
+          <div className="sa-stats-row">
+            <SAStatCard icon={<Bell size={16} />} iconColor="amber"
+              value={notifications.length} label="Total Notifications" />
+            <SAStatCard icon={<Info size={16} />} iconColor="blue"
+              value={notifications.filter(n => n.status === 'INFO' || n.action === 'INFO').length} label="Info" />
+            <SAStatCard icon={<AlertTriangle size={16} />} iconColor="amber"
+              value={notifications.filter(n => n.status === 'WARNING').length} label="Warnings" />
+            <SAStatCard icon={<Zap size={16} />} iconColor="rose"
+              value={notifications.filter(n => n.status === 'ALERT').length} label="Alerts" />
+          </div>
+        ) : (
+          <SAEmpty icon={<Bell size={20} />} title="No notifications found"
+            sub="No platform or company notifications have been created yet." />
+        )}
 
         <div className="sa-grid-2">
           {/* Broadcast form */}
@@ -129,7 +154,7 @@ export default function NotificationsPage({ params }: { params: { domain: string
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '60vh', overflowY: 'auto' }}>
                 {notifications.map((n, i) => (
-                  <div key={i} style={{ padding: '0.85rem 1rem', background: '#f8fafc',
+                  <div key={n.id ?? i} style={{ padding: '0.85rem 1rem', background: '#f8fafc',
                     border: '1px solid #e2e8f0', borderRadius: '0.6rem' }}>
                     <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.4rem' }}>
                       <div>
@@ -142,6 +167,14 @@ export default function NotificationsPage({ params }: { params: { domain: string
                     <p style={{ margin: '0.4rem 0 0', fontSize: '0.72rem', color: '#94a3b8' }}>
                       {new Date(n.timestamp).toLocaleString()}
                     </p>
+                    {n.id && (
+                      <div style={{ marginTop: '0.55rem', display: 'flex', gap: '0.45rem' }}>
+                        <button className="sa-btn ghost sm" onClick={() => disableNotification(n.id!)}>
+                          {n.is_active === false ? 'Enable' : 'Disable'}
+                        </button>
+                        <button className="sa-btn red sm" onClick={() => deleteNotification(n.id!)}>Delete</button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

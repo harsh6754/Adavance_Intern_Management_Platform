@@ -20,6 +20,16 @@ import {
   Video,
 } from 'lucide-react';
 
+interface LandingPageMediaAsset {
+  id: string;
+  name: string;
+  altText?: string | null;
+  fileUrl: string;
+  mimeType?: string | null;
+  sectionKey?: string | null;
+  status?: string;
+}
+
 interface LandingPageContent {
   hero: {
     badge?: string;
@@ -42,6 +52,7 @@ interface LandingPageContent {
     imageUrl?: string | null;
     iconName?: string | null;
   }>;
+  media: LandingPageMediaAsset[];
 }
 
 const featureCards = [
@@ -105,6 +116,7 @@ const benefits = [
 
 export default function HomePage() {
   const [content, setContent] = useState<LandingPageContent | null>(null);
+  const [activeMediaIndex, setActiveMediaIndex] = useState(0);
 
   useEffect(() => {
     const loadContent = async () => {
@@ -120,10 +132,19 @@ export default function HomePage() {
     loadContent();
   }, []);
 
+  useEffect(() => {
+    if (!content?.media?.length) return;
+    const interval = setInterval(() => {
+      setActiveMediaIndex((previous) => (previous + 1) % content.media.length);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [content?.media]);
+
   const hero = content?.hero;
   const featureIntro = content?.featureIntro;
   const benefitList = content?.benefits || benefits;
   const featureList = content?.features?.length ? content.features : featureCards;
+  const mediaItems = content?.media || [];
 
   return (
     <div className="min-h-screen bg-[radial-gradient(circle_at_top,_#eff6ff,_#f8fafc_55%,_#eef2ff_100%)] text-slate-900">
@@ -227,6 +248,40 @@ export default function HomePage() {
             </div>
           </div>
         </section>
+
+        {mediaItems.length > 0 && (
+          <section className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+            <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+              <div className="mb-5 flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-semibold uppercase tracking-[0.25em] text-blue-600">Media Library</p>
+                  <h2 className="mt-2 text-2xl font-semibold text-slate-900">Application Highlights</h2>
+                </div>
+                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-500">Auto rotating every 5s</span>
+              </div>
+              <div className="media-carousel-shell">
+                <div className="media-carousel-track" style={{ transform: `translateX(-${activeMediaIndex * 100}%)` }}>
+                  {mediaItems.map((item) => (
+                    <article key={item.id} className="media-carousel-slide">
+                      <div className="media-carousel-image-wrap">
+                        <img src={item.fileUrl} alt={item.altText || item.name} className="media-carousel-image" />
+                      </div>
+                      <div className="media-carousel-copy">
+                        <span className="media-category">{item.sectionKey || 'Platform Asset'}</span>
+                        <h3>{item.name}</h3>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-4 flex items-center justify-center gap-2">
+                {mediaItems.map((item, idx) => (
+                  <button key={item.id} onClick={() => setActiveMediaIndex(idx)} className={`h-2 rounded-full transition-all ${activeMediaIndex === idx ? 'w-7 bg-blue-600' : 'w-2 bg-slate-300'}`} aria-label={`Show ${item.name}`} />
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
 
         <section className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
           <div className="rounded-3xl border border-slate-200 bg-white/80 p-8 shadow-sm">

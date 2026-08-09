@@ -20,6 +20,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
     method: options.method || 'GET',
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
+    cache: 'no-store',
   });
 
   let data: unknown;

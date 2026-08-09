@@ -19,11 +19,13 @@ import contentRoutes from './routes/content';
 import platformRoutes from './routes/platform';
 
 const app = express();
+const bodyLimit = process.env.EXPRESS_JSON_LIMIT || '25mb';
 
 app.use(helmet());
 app.use(cors({ origin: process.env.CORS_ORIGIN || '*', credentials: true }));
 app.use(morgan('dev'));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: bodyLimit }));
+app.use(express.urlencoded({ extended: true, limit: bodyLimit }));
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'intern-dashboard-api' });
@@ -48,7 +50,14 @@ app.use((_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
-app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const payloadError = err as { type?: string; status?: number; message?: string };
+
+  if (payloadError?.type === 'entity.too.large') {
+    res.status(413).json({ error: 'Request body is too large for this endpoint' });
+    return;
+  }
+
   console.error(err);
   res.status(500).json({ error: 'Internal server error' });
 });

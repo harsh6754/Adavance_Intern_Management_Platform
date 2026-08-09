@@ -55,6 +55,22 @@ export default function MediaLibraryPage({ params }: { params: { domain: string 
   const images = items.filter(i => i.mime_type?.startsWith('image'));
   const published = items.filter(i => i.status === 'PUBLISHED').length;
 
+  const disableMedia = async (id: string) => {
+    try {
+      await api.patch(`/content/admin/media/${id}/status`, { status: 'DRAFT' });
+      setItems(prev => prev.map(item => item.id === id ? { ...item, status: 'DRAFT' } : item));
+      setMsg('Media asset disabled.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable media'); }
+  };
+
+  const deleteMedia = async (id: string) => {
+    try {
+      await api.delete(`/content/admin/media/${id}`);
+      setItems(prev => prev.filter(item => item.id !== id));
+      setMsg('Media asset deleted.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not delete media'); }
+  };
+
   const isImage = (m: MediaItem) => m.mime_type?.startsWith('image') || m.file_url.match(/\.(png|jpg|jpeg|gif|webp|svg)/i);
 
   return (
@@ -153,11 +169,15 @@ export default function MediaLibraryPage({ params }: { params: { domain: string 
                     </p>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: '0.4rem' }}>
                       <SABadge status={item.status} />
-                      <a href={item.file_url} target="_blank" rel="noreferrer"
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
-                          fontSize: '0.75rem', color: '#2563eb', textDecoration: 'none' }}>
-                        <ExternalLink size={11} /> View
-                      </a>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                        <a href={item.file_url} target="_blank" rel="noreferrer"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+                            fontSize: '0.75rem', color: '#2563eb', textDecoration: 'none' }}>
+                          <ExternalLink size={11} /> View
+                        </a>
+                        <button className="sa-btn ghost sm" onClick={() => disableMedia(item.id)}>Disable</button>
+                        <button className="sa-btn red sm" onClick={() => deleteMedia(item.id)}>Delete</button>
+                      </div>
                     </div>
                   </div>
                 </div>

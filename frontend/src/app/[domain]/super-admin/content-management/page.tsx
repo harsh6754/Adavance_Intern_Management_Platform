@@ -100,6 +100,42 @@ export default function ContentManagementPage({ params }: { params: { domain: st
     finally { setSaving(''); }
   };
 
+  const disableContentSection = async (key: string) => {
+    try {
+      await api.patch(`/content/admin/content/${key}/status`, { status: 'DRAFT' });
+      setContent(prev => ({ ...prev, [key]: { ...(prev[key] || {}), status: 'DRAFT' } }));
+      setMsg('Content section moved to draft.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable section'); }
+  };
+
+  const deleteContentSection = async (key: string) => {
+    try {
+      await api.delete(`/content/admin/content/${key}`);
+      setContent(prev => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setMsg('Content section deleted.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not delete section'); }
+  };
+
+  const disableFeature = async (id: string) => {
+    try {
+      await api.patch(`/content/admin/features/${id}/status`, { status: 'DRAFT' });
+      setFeatures(prev => prev.map(f => f.id === id ? { ...f, status: 'DRAFT' } : f));
+      setMsg('Feature disabled.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable feature'); }
+  };
+
+  const deleteFeature = async (id: string) => {
+    try {
+      await api.delete(`/content/admin/features/${id}`);
+      setFeatures(prev => prev.filter(f => f.id !== id));
+      setMsg('Feature deleted.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not delete feature'); }
+  };
+
   const sections = useMemo(() => Object.keys(SECTION_DEFAULTS), []);
 
   return (
@@ -145,6 +181,8 @@ export default function ContentManagementPage({ params }: { params: { domain: st
                         onClick={() => saveSection(key)}>
                         <Save size={12} /> {saving === key ? 'Saving…' : 'Publish'}
                       </button>
+                      <button className="sa-btn ghost sm" onClick={() => disableContentSection(key)}>Disable</button>
+                      <button className="sa-btn red sm" onClick={() => deleteContentSection(key)}>Delete</button>
                     </div>
                   }>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
@@ -207,10 +245,14 @@ export default function ContentManagementPage({ params }: { params: { domain: st
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <SABadge status={f.status} />
-                      <button className="sa-btn primary sm" disabled={saving === `feat-${i}`}
-                        onClick={() => saveFeature(f, i)}>
-                        <Save size={12} /> {saving === `feat-${i}` ? 'Saving…' : 'Publish'}
-                      </button>
+                      <div style={{ display: 'flex', gap: '0.45rem' }}>
+                        <button className="sa-btn primary sm" disabled={saving === `feat-${i}`}
+                          onClick={() => saveFeature(f, i)}>
+                          <Save size={12} /> {saving === `feat-${i}` ? 'Saving…' : 'Publish'}
+                        </button>
+                        <button className="sa-btn ghost sm" onClick={() => disableFeature(f.id)}>Disable</button>
+                        <button className="sa-btn red sm" onClick={() => deleteFeature(f.id)}>Delete</button>
+                      </div>
                     </div>
                   </div>
                 ))}

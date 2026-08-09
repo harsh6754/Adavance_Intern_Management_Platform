@@ -19,8 +19,30 @@ export default function PlatformInternsPage({ params }: { params: { domain: stri
 
   useEffect(() => {
     if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+
+    let ignore = false;
+
+    setLoading(true);
+    setError('');
+    setData(null);
+
     api.get<InternAnalytics>('/platform/interns')
-      .then(setData).catch(e => setError(e.message)).finally(() => setLoading(false));
+      .then((payload) => {
+        if (!ignore) setData(payload ?? null);
+      })
+      .catch((e) => {
+        if (!ignore) {
+          setError(e instanceof Error ? e.message : 'Failed to load interns');
+          setData(null);
+        }
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+
+    return () => {
+      ignore = true;
+    };
   }, [token, user?.role, api]);
 
   const rows = (data?.distributionByCompany ?? []).filter(r =>

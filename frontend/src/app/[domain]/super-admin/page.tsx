@@ -53,8 +53,34 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
   useEffect(() => {
     if (authLoading) return;
     if (user?.role !== 'PLATFORM_ADMIN') { router.replace(`/${params.domain}/dashboard`); return; }
+
+    let ignore = false;
+
+    setLoading(true);
+    setError('');
+    setData(null);
+
     api.get<DashData>('/platform/dashboard')
-      .then(setData).catch(e => setError(e.message)).finally(() => setLoading(false));
+      .then((payload) => {
+        if (!ignore) {
+          setData(payload ?? null);
+        }
+      })
+      .catch((e) => {
+        if (!ignore) {
+          setError(e instanceof Error ? e.message : 'Failed to load platform dashboard');
+          setData(null);
+        }
+      })
+      .finally(() => {
+        if (!ignore) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      ignore = true;
+    };
   }, [authLoading, user?.role, params.domain, router, api]);
 
   const updateStatus = async (domain: string, status: string) => {
@@ -92,6 +118,7 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
   );
 
   const t = data?.totals;
+  const hasPlatformData = Boolean(t && (t.totalCompanies > 0 || t.totalEmployees > 0 || t.totalInterns > 0 || t.totalUsers > 0));
 
   return (
     <DashboardLayout domain={params.domain}>
@@ -102,54 +129,61 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
         {error && <SAAlert type="error">{error}</SAAlert>}
         {actionMsg && <SAAlert type="success">{actionMsg}</SAAlert>}
 
-        {/* stat cards */}
-        <div className="sa-stats-row">
-          <SAStatCard icon={<Building2 size={16} />} iconColor="blue"
-            value={t?.totalCompanies ?? '—'} label="Total Companies"
-            sub={`${t?.pendingCompanies ?? 0} pending approval`} />
-          <SAStatCard icon={<CheckCircle2 size={16} />} iconColor="emerald"
-            value={t?.activeCompanies ?? '—'} label="Active Companies"
-            sub={`${t?.newCompaniesThisMonth ?? 0} new this month`} />
-          <SAStatCard icon={<Clock size={16} />} iconColor="amber"
-            value={t?.pendingCompanies ?? '—'} label="Pending Approval" />
-          <SAStatCard icon={<Users size={16} />} iconColor="violet"
-            value={t?.totalEmployees ?? '—'} label="Total Employees"
-            sub={`${t?.totalUsers ?? 0} total users`} />
-          <SAStatCard icon={<GraduationCap size={16} />} iconColor="cyan"
-            value={t?.totalInterns ?? '—'} label="Total Interns" />
-          <SAStatCard icon={<TrendingUp size={16} />} iconColor="slate"
-            value={t?.newCompaniesThisYear ?? '—'} label="New This Year" />
-        </div>
+        {!hasPlatformData ? (
+          <SAEmpty icon={<Building2 size={20} />} title="No platform data available"
+            sub="There are no companies, interns, or platform stats to show yet." />
+        ) : (
+          <>
+            {/* stat cards */}
+            <div className="sa-stats-row">
+              <SAStatCard icon={<Building2 size={16} />} iconColor="blue"
+                value={t?.totalCompanies ?? '—'} label="Total Companies"
+                sub={`${t?.pendingCompanies ?? 0} pending approval`} />
+              <SAStatCard icon={<CheckCircle2 size={16} />} iconColor="emerald"
+                value={t?.activeCompanies ?? '—'} label="Active Companies"
+                sub={`${t?.newCompaniesThisMonth ?? 0} new this month`} />
+              <SAStatCard icon={<Clock size={16} />} iconColor="amber"
+                value={t?.pendingCompanies ?? '—'} label="Pending Approval" />
+              <SAStatCard icon={<Users size={16} />} iconColor="violet"
+                value={t?.totalEmployees ?? '—'} label="Total Employees"
+                sub={`${t?.totalUsers ?? 0} total users`} />
+              <SAStatCard icon={<GraduationCap size={16} />} iconColor="cyan"
+                value={t?.totalInterns ?? '—'} label="Total Interns" />
+              <SAStatCard icon={<TrendingUp size={16} />} iconColor="slate"
+                value={t?.newCompaniesThisYear ?? '—'} label="New This Year" />
+            </div>
 
-        {/* charts row */}
-        {data && (
-          <div className="sa-grid-2">
-            <SACard title="Company Registration Trend" subtitle="Monthly onboarding volume">
-              {trendChart
-                ? <Line data={trendChart} options={{ ...CHART_OPTS, plugins: { ...CHART_OPTS.plugins } }} />
-                : <SAEmpty icon={<TrendingUp size={20} />} title="No trend data" />}
-            </SACard>
+            {/* charts row */}
+            {data && (
+              <div className="sa-grid-2">
+                <SACard title="Company Registration Trend" subtitle="Monthly onboarding volume">
+                  {trendChart && (data.companyRegistrationTrend ?? []).length > 0
+                    ? <Line data={trendChart} options={{ ...CHART_OPTS, plugins: { ...CHART_OPTS.plugins } }} />
+                    : <SAEmpty icon={<TrendingUp size={20} />} title="No trend data" sub="No registration history is available." />}
+                </SACard>
 
-            <SACard title="Company Status Distribution">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem', alignItems: 'center' }}>
-                {statusChart && <Pie data={statusChart} options={{ plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }} />}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  {[
-                    { label: 'Active',    val: t?.activeCompanies,    color: '#22c55e' },
-                    { label: 'Pending',   val: t?.pendingCompanies,   color: '#f59e0b' },
-                    { label: 'Suspended', val: t?.suspendedCompanies, color: '#f97316' },
-                    { label: 'Rejected',  val: t?.rejectedCompanies,  color: '#ef4444' },
-                  ].map(r => (
-                    <div key={r.label} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
-                      <span style={{ width: 10, height: 10, borderRadius: 3, background: r.color, flexShrink: 0 }} />
-                      <span style={{ color: '#374151', flex: 1 }}>{r.label}</span>
-                      <strong style={{ color: '#0f172a' }}>{r.val ?? 0}</strong>
+                <SACard title="Company Status Distribution">
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem', alignItems: 'center' }}>
+                    {statusChart && (data.companyRegistrationTrend ?? []).length > 0 ? <Pie data={statusChart} options={{ plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }} /> : <SAEmpty icon={<Building2 size={20} />} title="No company status data" sub="No company statuses are stored yet." />}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      {[
+                        { label: 'Active',    val: t?.activeCompanies,    color: '#22c55e' },
+                        { label: 'Pending',   val: t?.pendingCompanies,   color: '#f59e0b' },
+                        { label: 'Suspended', val: t?.suspendedCompanies, color: '#f97316' },
+                        { label: 'Rejected',  val: t?.rejectedCompanies,  color: '#ef4444' },
+                      ].map(r => (
+                        <div key={r.label} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
+                          <span style={{ width: 10, height: 10, borderRadius: 3, background: r.color, flexShrink: 0 }} />
+                          <span style={{ color: '#374151', flex: 1 }}>{r.label}</span>
+                          <strong style={{ color: '#0f172a' }}>{r.val ?? 0}</strong>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  </div>
+                </SACard>
               </div>
-            </SACard>
-          </div>
+            )}
+          </>
         )}
 
         {/* top companies + pending queue */}

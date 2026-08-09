@@ -19,6 +19,16 @@ interface LandingPageFeatureRow {
   order_index: number;
 }
 
+interface LandingPageMediaRow {
+  id: string;
+  name: string;
+  alt_text: string | null;
+  file_url: string;
+  mime_type: string | null;
+  section_key: string | null;
+  status: string;
+}
+
 const defaultHero = {
   badge: 'Customer-ready intern operations platform',
   title: 'Manage interns, assign work, and grow talent from one modern workspace.',
@@ -49,6 +59,9 @@ router.get('/public', async (_req: Request, res: Response) => {
     const features = await query<LandingPageFeatureRow>(
       `SELECT id, title, description, image_url, icon_name, order_index FROM landing_page_features WHERE status = 'PUBLISHED' ORDER BY order_index ASC, created_at ASC`
     );
+    const media = await query<LandingPageMediaRow>(
+      `SELECT id, name, alt_text, file_url, mime_type, section_key, status FROM landing_page_media WHERE status = 'PUBLISHED' ORDER BY created_at DESC`
+    );
 
     res.json({
       hero: heroRow?.content_value ?? defaultHero,
@@ -64,6 +77,15 @@ router.get('/public', async (_req: Request, res: Response) => {
         imageUrl: feature.image_url,
         iconName: feature.icon_name,
         orderIndex: feature.order_index,
+      })),
+      media: media.map((asset) => ({
+        id: asset.id,
+        name: asset.name,
+        altText: asset.alt_text,
+        fileUrl: asset.file_url,
+        mimeType: asset.mime_type,
+        sectionKey: asset.section_key,
+        status: asset.status,
       })),
     });
   } catch (err) {
@@ -111,6 +133,53 @@ router.post('/admin/content', authenticate, requirePlatformAdmin, async (req: Re
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to save CMS content' });
+  }
+});
+
+router.patch('/admin/content/:sectionKey/status', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const { status } = req.body;
+    if (!status) {
+      res.status(400).json({ error: 'status is required' });
+      return;
+    }
+
+    const result = await query(
+      `UPDATE landing_page_content
+       SET status = $1, updated_at = NOW()
+       WHERE section_key = $2
+       RETURNING section_key, section_name, content_value, status, updated_at`,
+      [status, req.params.sectionKey]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Content section not found' });
+      return;
+    }
+
+    res.json(result[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update content status' });
+  }
+});
+
+router.delete('/admin/content/:sectionKey', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const result = await query(
+      `DELETE FROM landing_page_content WHERE section_key = $1 RETURNING section_key`,
+      [req.params.sectionKey]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Content section not found' });
+      return;
+    }
+
+    res.json({ message: 'Content section deleted' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to delete content section' });
   }
 });
 
@@ -165,6 +234,50 @@ router.put('/admin/features/:id', authenticate, requirePlatformAdmin, async (req
   }
 });
 
+router.patch('/admin/features/:id/status', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const { status } = req.body;
+    if (!status) {
+      res.status(400).json({ error: 'status is required' });
+      return;
+    }
+
+    const result = await query(
+      `UPDATE landing_page_features SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING id, title, description, image_url, icon_name, order_index, status`,
+      [status, req.params.id]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Feature not found' });
+      return;
+    }
+
+    res.json(result[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update feature status' });
+  }
+});
+
+router.delete('/admin/features/:id', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const result = await query(
+      `DELETE FROM landing_page_features WHERE id = $1 RETURNING id`,
+      [req.params.id]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Feature not found' });
+      return;
+    }
+
+    res.json({ message: 'Feature deleted' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to delete feature' });
+  }
+});
+
 router.get('/admin/media', authenticate, requirePlatformAdmin, async (_req: Request, res: Response) => {
   try {
     const media = await query(
@@ -196,6 +309,50 @@ router.post('/admin/media', authenticate, requirePlatformAdmin, async (req: Requ
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to save media' });
+  }
+});
+
+router.patch('/admin/media/:id/status', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const { status } = req.body;
+    if (!status) {
+      res.status(400).json({ error: 'status is required' });
+      return;
+    }
+
+    const result = await query(
+      `UPDATE landing_page_media SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING id, name, alt_text, file_url, mime_type, section_key, status`,
+      [status, req.params.id]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Media asset not found' });
+      return;
+    }
+
+    res.json(result[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update media status' });
+  }
+});
+
+router.delete('/admin/media/:id', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const result = await query(
+      `DELETE FROM landing_page_media WHERE id = $1 RETURNING id`,
+      [req.params.id]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Media asset not found' });
+      return;
+    }
+
+    res.json({ message: 'Media asset deleted' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to delete media asset' });
   }
 });
 

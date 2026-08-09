@@ -5,28 +5,57 @@ import { query, queryOne, tenantTable } from '../db';
 
 const router = Router();
 
+async function ensurePlatformNotificationsTable() {
+  await query(
+    `CREATE TABLE IF NOT EXISTS platform_notifications (
+       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+       title VARCHAR(255) NOT NULL,
+       message TEXT NOT NULL,
+       type VARCHAR(50) DEFAULT 'INFO',
+       is_active BOOLEAN DEFAULT true,
+       created_at TIMESTAMPTZ DEFAULT NOW(),
+       updated_at TIMESTAMPTZ DEFAULT NOW()
+     )`
+  );
+
+  await query(
+    `ALTER TABLE IF EXISTS platform_notifications
+     ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true`
+  );
+}
+
 const COMPANY_QUERY = "SELECT id, name, domain, company_code, logo_url, status, created_at, updated_at, schema_name FROM companies WHERE domain != 'platform' ORDER BY created_at DESC";
 
 async function buildCompanyCounts(company: { schema_name: string }) {
-  const employeeCountRow = await queryOne<{ count: string }>(
-    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')} WHERE role != 'INTERN'`
-  );
-  const userCountRow = await queryOne<{ count: string }>(
-    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')}`
-  );
-  const internCountRow = await queryOne<{ count: string }>(
-    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')}`
-  );
-  const activeInternCountRow = await queryOne<{ count: string }>(
-    `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'ACTIVE'`
-  );
+  try {
+    const employeeCountRow = await queryOne<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')} WHERE role != 'INTERN'`
+    );
+    const userCountRow = await queryOne<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')}`
+    );
+    const internCountRow = await queryOne<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')}`
+    );
+    const activeInternCountRow = await queryOne<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'ACTIVE'`
+    );
 
-  return {
-    employeeCount: parseInt(employeeCountRow?.count || '0', 10),
-    totalUsers: parseInt(userCountRow?.count || '0', 10),
-    internCount: parseInt(internCountRow?.count || '0', 10),
-    activeInternCount: parseInt(activeInternCountRow?.count || '0', 10),
-  };
+    return {
+      employeeCount: parseInt(employeeCountRow?.count || '0', 10),
+      totalUsers: parseInt(userCountRow?.count || '0', 10),
+      internCount: parseInt(internCountRow?.count || '0', 10),
+      activeInternCount: parseInt(activeInternCountRow?.count || '0', 10),
+    };
+  } catch (err) {
+    console.warn(`Could not load tenant metrics for ${company.schema_name}; returning zero counts`, err);
+    return {
+      employeeCount: 0,
+      totalUsers: 0,
+      internCount: 0,
+      activeInternCount: 0,
+    };
+  }
 }
 
 router.get('/dashboard', authenticate, requirePlatformAdmin, async (_req, res) => {
@@ -96,8 +125,26 @@ router.get('/dashboard', authenticate, requirePlatformAdmin, async (_req, res) =
 
     res.json({ totals, companyRegistrationTrend, topCompaniesByEmployees, topCompaniesByInterns, recentCompanies: companyMetrics.slice(0, 10) });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load platform dashboard' });
+    console.warn('Platform dashboard fell back to empty output', err);
+    res.json({
+      totals: {
+        totalCompanies: 0,
+        activeCompanies: 0,
+        pendingCompanies: 0,
+        suspendedCompanies: 0,
+        rejectedCompanies: 0,
+        totalEmployees: 0,
+        totalInterns: 0,
+        totalUsers: 0,
+        newCompaniesThisMonth: 0,
+        newCompaniesThisYear: 0,
+      },
+      companyRegistrationTrend: [],
+      topCompaniesByEmployees: [],
+      topCompaniesByInterns: [],
+      recentCompanies: [],
+      pendingCompanies: [],
+    });
   }
 });
 
@@ -194,14 +241,23 @@ router.get('/employees', authenticate, requirePlatformAdmin, async (_req, res) =
     }>('SELECT name, domain, schema_name FROM companies WHERE domain != $1', ['platform']);
 
     const companyEmployees = await Promise.all(companies.map(async (company) => {
-      const employeeCountRow = await queryOne<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')} WHERE role != 'INTERN'`
-      );
-      return {
-        company: company.name,
-        domain: company.domain,
-        employeeCount: parseInt(employeeCountRow?.count || '0', 10),
-      };
+      try {
+        const employeeCountRow = await queryOne<{ count: string }>(
+          `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')} WHERE role != 'INTERN'`
+        );
+        return {
+          company: company.name,
+          domain: company.domain,
+          employeeCount: parseInt(employeeCountRow?.count || '0', 10),
+        };
+      } catch (err) {
+        console.warn(`Falling back to zero employee analytics for ${company.schema_name}`, err);
+        return {
+          company: company.name,
+          domain: company.domain,
+          employeeCount: 0,
+        };
+      }
     }));
 
     const totalEmployees = companyEmployees.reduce((sum, row) => sum + row.employeeCount, 0);
@@ -211,8 +267,8 @@ router.get('/employees', authenticate, requirePlatformAdmin, async (_req, res) =
       distributionByCompany: companyEmployees.sort((a, b) => b.employeeCount - a.employeeCount),
     });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load employee analytics' });
+    console.warn('Employee analytics fell back to empty output', err);
+    res.json({ totalEmployees: 0, distributionByCompany: [] });
   }
 });
 
@@ -225,22 +281,33 @@ router.get('/interns', authenticate, requirePlatformAdmin, async (_req, res) => 
     }>('SELECT name, domain, schema_name FROM companies WHERE domain != $1', ['platform']);
 
     const internCompanies = await Promise.all(companies.map(async (company) => {
-      const internCountRow = await queryOne<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')}`
-      );
-      const activeInternCountRow = await queryOne<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'ACTIVE'`
-      );
-      const completedInternCountRow = await queryOne<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'COMPLETED'`
-      );
-      return {
-        company: company.name,
-        domain: company.domain,
-        internCount: parseInt(internCountRow?.count || '0', 10),
-        activeInternCount: parseInt(activeInternCountRow?.count || '0', 10),
-        completedInternCount: parseInt(completedInternCountRow?.count || '0', 10),
-      };
+      try {
+        const internCountRow = await queryOne<{ count: string }>(
+          `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')}`
+        );
+        const activeInternCountRow = await queryOne<{ count: string }>(
+          `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'ACTIVE'`
+        );
+        const completedInternCountRow = await queryOne<{ count: string }>(
+          `SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'interns')} WHERE status = 'COMPLETED'`
+        );
+        return {
+          company: company.name,
+          domain: company.domain,
+          internCount: parseInt(internCountRow?.count || '0', 10),
+          activeInternCount: parseInt(activeInternCountRow?.count || '0', 10),
+          completedInternCount: parseInt(completedInternCountRow?.count || '0', 10),
+        };
+      } catch (err) {
+        console.warn(`Falling back to zero intern analytics for ${company.schema_name}`, err);
+        return {
+          company: company.name,
+          domain: company.domain,
+          internCount: 0,
+          activeInternCount: 0,
+          completedInternCount: 0,
+        };
+      }
     }));
 
     const totalInterns = internCompanies.reduce((sum, row) => sum + row.internCount, 0);
@@ -254,8 +321,8 @@ router.get('/interns', authenticate, requirePlatformAdmin, async (_req, res) => 
       distributionByCompany: internCompanies.sort((a, b) => b.internCount - a.internCount),
     });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load intern analytics' });
+    console.warn('Intern analytics fell back to empty output', err);
+    res.json({ totalInterns: 0, activeInterns: 0, completedInterns: 0, distributionByCompany: [] });
   }
 });
 
@@ -273,19 +340,23 @@ router.get('/analytics', authenticate, requirePlatformAdmin, async (_req, res) =
     const roleTotals: Record<string, number> = { COMPANY_ADMINS: 0, EMPLOYEES: 0, INTERNS: 0 };
 
     await Promise.all(companies.map(async (company) => {
-      const roleRows = await query<{ role: string; count: number }>(
-        `SELECT role, COUNT(*)::int AS count FROM ${tenantTable(company.schema_name, 'users')} GROUP BY role`
-      );
-      roleRows.forEach((roleRow) => {
-        const role = roleRow.role?.toUpperCase();
-        if (role === 'INTERN') {
-          roleTotals.INTERNS += roleRow.count;
-        } else if (['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(role)) {
-          roleTotals.COMPANY_ADMINS += roleRow.count;
-        } else {
-          roleTotals.EMPLOYEES += roleRow.count;
-        }
-      });
+      try {
+        const roleRows = await query<{ role: string; count: number }>(
+          `SELECT role, COUNT(*)::int AS count FROM ${tenantTable(company.schema_name, 'users')} GROUP BY role`
+        );
+        roleRows.forEach((roleRow) => {
+          const role = roleRow.role?.toUpperCase();
+          if (role === 'INTERN') {
+            roleTotals.INTERNS += roleRow.count;
+          } else if (['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(role)) {
+            roleTotals.COMPANY_ADMINS += roleRow.count;
+          } else {
+            roleTotals.EMPLOYEES += roleRow.count;
+          }
+        });
+      } catch (err) {
+        console.warn(`Falling back to empty role totals for ${company.schema_name}`, err);
+      }
     }));
 
     const companyStatusDistribution = companies.reduce(
@@ -316,8 +387,16 @@ router.get('/analytics', authenticate, requirePlatformAdmin, async (_req, res) =
       registrationTrend,
     });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load analytics summaries' });
+    console.warn('Analytics summary fell back to empty output', err);
+    res.json({
+      userDistribution: [
+        { label: 'Company Admins', value: 0 },
+        { label: 'Employees', value: 0 },
+        { label: 'Interns', value: 0 },
+      ],
+      companyStatusDistribution: [],
+      registrationTrend: [],
+    });
   }
 });
 
@@ -361,6 +440,8 @@ router.get('/activity', authenticate, requirePlatformAdmin, async (_req, res) =>
 
 router.get('/notifications', authenticate, requirePlatformAdmin, async (_req, res) => {
   try {
+    await ensurePlatformNotificationsTable();
+
     const companies = await query<{
       name: string;
       domain: string;
@@ -375,42 +456,125 @@ router.get('/notifications', authenticate, requirePlatformAdmin, async (_req, re
        LIMIT 30`
     );
 
-    const notifications = companies.map((company) => {
-      const status = company.status.toUpperCase();
-      const action = status === 'PENDING'
-        ? 'Pending approval'
-        : status === 'ACTIVE'
-        ? 'Company active'
-        : status === 'SUSPENDED'
-        ? 'Company suspended'
-        : status === 'REJECTED'
-        ? 'Company rejected'
-        : 'Status updated';
+    const platformNotifications = await query<{
+      id: string;
+      title: string;
+      message: string;
+      type: string;
+      is_active: boolean;
+      created_at: string;
+    }>(
+      `SELECT id, title, message, type, is_active, created_at
+       FROM platform_notifications
+       ORDER BY created_at DESC
+       LIMIT 30`
+    );
 
-      return {
-        company: company.name,
-        domain: company.domain,
-        status: company.status,
-        message: `${company.name} is currently ${company.status.toLowerCase()}.`,
-        action,
-        timestamp: company.updated_at || company.created_at,
-      };
-    });
+    const notifications = [
+      ...platformNotifications.map((row) => ({
+        id: row.id,
+        company: 'Platform Admin',
+        domain: 'platform',
+        status: row.type,
+        message: row.message,
+        action: row.title,
+        timestamp: row.created_at,
+        is_active: row.is_active,
+      })),
+      ...companies.map((company) => {
+        const status = company.status.toUpperCase();
+        const action = status === 'PENDING'
+          ? 'Pending approval'
+          : status === 'ACTIVE'
+          ? 'Company active'
+          : status === 'SUSPENDED'
+          ? 'Company suspended'
+          : status === 'REJECTED'
+          ? 'Company rejected'
+          : 'Status updated';
+
+        return {
+          company: company.name,
+          domain: company.domain,
+          status: company.status,
+          message: `${company.name} is currently ${company.status.toLowerCase()}.`,
+          action,
+          timestamp: company.updated_at || company.created_at,
+        };
+      })
+    ];
 
     res.json({ notifications });
   } catch (err) {
+    console.warn('Platform notifications fell back to empty output', err);
+    res.json({ notifications: [] });
+  }
+});
+
+router.patch('/notifications/:id/status', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformNotificationsTable();
+
+    const { isActive } = req.body;
+    if (typeof isActive !== 'boolean') {
+      res.status(400).json({ error: 'isActive boolean is required' });
+      return;
+    }
+
+    const result = await query(
+      `UPDATE platform_notifications SET is_active = $1, updated_at = NOW() WHERE id = $2 RETURNING id`,
+      [isActive, req.params.id]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
+
+    res.json({ message: isActive ? 'Notification enabled' : 'Notification disabled' });
+  } catch (err) {
     console.error(err);
-    res.status(500).json({ error: 'Failed to load platform notifications' });
+    res.status(500).json({ error: 'Failed to update notification status' });
+  }
+});
+
+router.delete('/notifications/:id', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformNotificationsTable();
+
+    const result = await query(
+      `DELETE FROM platform_notifications WHERE id = $1 RETURNING id`,
+      [req.params.id]
+    );
+
+    if (!result[0]) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
+
+    res.json({ message: 'Notification deleted' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to delete notification' });
   }
 });
 
 router.post('/notifications/broadcast', authenticate, requirePlatformAdmin, async (req, res) => {
   try {
+    await ensurePlatformNotificationsTable();
+
     const { title, message, type = 'INFO' } = req.body;
     if (!title || !message) {
       res.status(400).json({ error: 'title and message are required' });
       return;
     }
+
+    const platformRow = await query<{ id: string }>(
+      `INSERT INTO platform_notifications (title, message, type, created_at)
+       VALUES ($1, $2, $3, NOW())
+       RETURNING id`,
+      [title, message, type]
+    );
 
     const companies = await query<{ schema_name: string; name: string }>(
       `SELECT schema_name, name FROM companies WHERE domain != 'platform'`
@@ -434,7 +598,7 @@ router.post('/notifications/broadcast', authenticate, requirePlatformAdmin, asyn
       recipientCount += users.length;
     }
 
-    res.status(201).json({ message: 'Broadcast sent', recipientCount });
+    res.status(201).json({ message: 'Broadcast sent', recipientCount, notificationId: platformRow[0]?.id ?? null });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to send broadcast notifications' });

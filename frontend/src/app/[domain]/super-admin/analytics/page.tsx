@@ -43,8 +43,30 @@ export default function PlatformAnalyticsPage({ params }: { params: { domain: st
 
   useEffect(() => {
     if (user?.role !== 'PLATFORM_ADMIN') { setLoading(false); return; }
+
+    let ignore = false;
+
+    setLoading(true);
+    setError('');
+    setData(null);
+
     api.get<AnalyticsSummary>('/platform/analytics')
-      .then(setData).catch(e => setError(e.message)).finally(() => setLoading(false));
+      .then((payload) => {
+        if (!ignore) setData(payload ?? null);
+      })
+      .catch((e) => {
+        if (!ignore) {
+          setError(e instanceof Error ? e.message : 'Failed to load analytics');
+          setData(null);
+        }
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+
+    return () => {
+      ignore = true;
+    };
   }, [token, user?.role, api]);
 
   const trendChart = useMemo(() => data ? {

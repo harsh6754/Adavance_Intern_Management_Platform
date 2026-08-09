@@ -2255,6 +2255,100 @@ body {
 
 .sa-field { display:flex; flex-direction:column; gap:0.3rem; }
 
+/* media carousel for homepage */
+.media-carousel-shell {
+  overflow: hidden;
+  border-radius: 1rem;
+  background: linear-gradient(135deg, #0f172a, #1e293b);
+  border: 1px solid rgba(255,255,255,0.16);
+}
+
+.media-carousel-track {
+  display: flex;
+  transition: transform 600ms ease;
+}
+
+.media-carousel-slide {
+  min-width: 100%;
+  display: grid;
+  grid-template-columns: minmax(340px, 1fr) minmax(260px, 0.92fr);
+  align-items: stretch;
+  background: linear-gradient(135deg, rgba(30,41,59,.95), rgba(41,55,82,.92));
+}
+
+.media-carousel-image-wrap {
+  min-height: 340px;
+}
+
+.media-carousel-image {
+  width: 100%;
+  height: 340px;
+  object-fit: cover;
+}
+
+.media-carousel-copy {
+  padding: 2rem;
+  color: white;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.media-carousel-copy h3 {
+  margin: 0.4rem 0 0;
+  font-size: clamp(1.6rem, 2.4vw, 2.6rem);
+  line-height: 1.05;
+  color: white;
+}
+
+.media-category {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  background: rgba(255,255,255,0.10);
+  border: 1px solid rgba(255,255,255,0.2);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #bfdbfe;
+}
+
+/* Dashboard visual polish for reference-like platform admin layout */
+.sa-page {
+  background: linear-gradient(180deg, #eef6ff 0%, #f8fafc 100%);
+}
+
+.sa-page-title {
+  color: #10213f;
+}
+
+.sa-card {
+  background: linear-gradient(180deg, #ffffff, #f8fbff);
+  border-color: #cbd5e1;
+}
+
+.sa-stat-card {
+  background: linear-gradient(180deg, #ffffff, #eef7ff);
+  border-color: #bfdbfe;
+}
+
+@media (max-width: 640px) {
+  .media-carousel-slide {
+    grid-template-columns: 1fr;
+  }
+
+  .media-carousel-image {
+    height: 230px;
+  }
+
+  .media-carousel-image-wrap {
+    min-height: 230px;
+  }
+}
+
 /* loading skeleton */
 .sa-skeleton {
   background: linear-gradient(90deg,#f1f5f9 25%,#e2e8f0 50%,#f1f5f9 75%);

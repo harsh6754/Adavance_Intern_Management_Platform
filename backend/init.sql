@@ -99,6 +99,16 @@ CREATE TABLE IF NOT EXISTS landing_page_media (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS platform_notifications (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    title VARCHAR(255) NOT NULL,
+    message TEXT NOT NULL,
+    type VARCHAR(50) DEFAULT 'INFO',
+    is_active BOOLEAN DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- Function to create tenant schema and all tables
 CREATE OR REPLACE FUNCTION create_tenant_schema(p_schema_name TEXT, p_company_code TEXT)
 RETURNS VOID AS $$

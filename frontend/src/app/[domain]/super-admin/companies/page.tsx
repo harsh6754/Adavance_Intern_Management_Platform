@@ -25,6 +25,17 @@ interface CompanyDoc {
   is_required: boolean; status: string; latest_file_url: string | null;
   latest_file_name: string | null; versions: DocVersion[];
 }
+interface ScanResult {
+  documentId: string;
+  expectedType: string;
+  detectedType: string;
+  classification: 'MATCH' | 'MISMATCH' | 'REVIEW_REQUIRED';
+  confidence: number;
+  ocrConfidence: number;
+  status: string;
+  message: string;
+}
+
 interface DocReview {
   company: { id: string; name: string; domain: string; companyCode: string; status: string };
   documents: CompanyDoc[];
@@ -39,8 +50,10 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [review, setReview] = useState<DocReview | null>(null);
+  const [scanResults, setScanResults] = useState<Record<string, ScanResult>>({});
   const [loading, setLoading] = useState(true);
   const [reviewLoading, setReviewLoading] = useState(false);
+  const [scanLoading, setScanLoading] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
 
@@ -63,6 +76,21 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
     api.get<DocReview>(`/company/${selected}/documents`)
       .then(setReview).catch(e => setMsg(e.message)).finally(() => setReviewLoading(false));
   }, [selected, api]);
+
+  const scanDocument = async (docId: string) => {
+    if (!selected) return;
+
+    setScanLoading(prev => ({ ...prev, [docId]: true }));
+    try {
+      const result = await api.post<ScanResult>(`/company/${selected}/documents/${docId}/scan`, {});
+      setScanResults(prev => ({ ...prev, [docId]: result }));
+      setMsg(`Scan complete: ${result.classification}.`);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Scan failed');
+    } finally {
+      setScanLoading(prev => ({ ...prev, [docId]: false }));
+    }
+  };
 
   const updateDoc = async (docId: string, status: 'VERIFIED' | 'REJECTED' | 'REUPLOAD_REQUESTED') => {
     if (!selected) return;
@@ -202,15 +230,35 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
                       </div>
                       <div style={{ padding: '0.75rem 1rem' }}>
                         {doc.latest_file_url ? (
-                          <a href={doc.latest_file_url} target="_blank" rel="noreferrer"
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-                              fontSize: '0.78rem', color: '#2563eb', textDecoration: 'none', marginBottom: '0.6rem' }}>
-                            <ExternalLink size={12} /> {doc.latest_file_name || 'View document'}
-                          </a>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
+                            <a href={doc.latest_file_url} target="_blank" rel="noreferrer"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                                fontSize: '0.78rem', color: '#2563eb', textDecoration: 'none' }}>
+                              <ExternalLink size={12} /> {doc.latest_file_name || 'View document'}
+                            </a>
+                            <span className="muted">|</span>
+                            <iframe src={doc.latest_file_url} title={doc.document_name}
+                              style={{ width: '100%', maxWidth: '280px', height: '160px', border: '1px solid #cbd5e1', borderRadius: '0.45rem' }} />
+                          </div>
                         ) : (
                           <p style={{ fontSize: '0.78rem', color: '#94a3b8', marginBottom: '0.6rem' }}>No file uploaded yet</p>
                         )}
+
+                        {scanResults[doc.id] && (
+                          <div style={{ marginBottom: '0.7rem', padding: '0.7rem', background: '#f8fafc', borderRadius: '0.55rem', border: '1px solid #cbd5e1' }}>
+                            <p style={{ margin: '0 0 0.2rem', fontWeight: 700, fontSize: '0.78rem', color: '#0f172a' }}>
+                              Scan result: {scanResults[doc.id].classification}
+                            </p>
+                            <p style={{ margin: 0, fontSize: '0.72rem', color: '#475569' }}>
+                              Expected: {scanResults[doc.id].expectedType} · Confidence {Math.round(scanResults[doc.id].confidence * 100)}%
+                            </p>
+                          </div>
+                        )}
+
                         <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <button className="sa-btn blue sm" onClick={() => scanDocument(doc.id)} disabled={!!scanLoading[doc.id]}>
+                            <RefreshCw size={11} /> {scanLoading[doc.id] ? 'Scanning…' : 'Scan & Verify'}
+                          </button>
                           <button className="sa-btn emerald sm" onClick={() => updateDoc(doc.id, 'VERIFIED')}>
                             <CheckCircle2 size={11} /> Verify
                           </button>
