@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import Joi from 'joi';
-import { query, queryOne, withTransaction, tenantTable } from '../db';
+import { query, queryOne, withTransaction, tenantTable, ensureTenantLeaveTables } from '../db';
 import { hashPassword, generateTempPassword } from '../utils/password';
 import { buildInternId, buildPortalUrl } from '../utils/tenant';
 import { authenticate, resolveTenant } from '../middleware/auth';
@@ -130,6 +130,9 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
     const domain = req.params.domain;
     const tempPassword = generateTempPassword(12);
     const passwordHash = await hashPassword(tempPassword);
+
+    // Ensure leave tables exist before the transaction queries them
+    await ensureTenantLeaveTables(schema);
 
     const result = await withTransaction(async (client) => {
       const seqResult = await client.query(

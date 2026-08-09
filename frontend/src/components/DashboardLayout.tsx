@@ -27,7 +27,7 @@ const tenantNavItems: NavItem[] = [
   { href: 'certificates', label: 'Certificates', icon: Award, minRole: 1 },
   { href: 'employees', label: 'Employees', icon: Users, minRole: 3 },
   { href: 'departments-teams', label: 'Departments & Teams', icon: Building2, minRole: 1, requiredPermission: ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'] },
-  { href: 'online-sessions', label: 'Online Sessions', icon: Video, minRole: 1, requiredPermission: 'CONDUCT_ONLINE_SESSION' },
+  { href: 'online-sessions', label: 'Online Sessions', icon: Video, minRole: 1 },
   { href: 'notifications', label: 'Notifications', icon: Bell, minRole: 1 },
   { href: 'settings', label: 'Settings', icon: Settings, minRole: 6 },
   { href: 'super-admin', label: 'Super Admin', icon: ShieldCheck, minRole: 7 },

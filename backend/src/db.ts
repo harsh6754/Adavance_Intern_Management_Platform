@@ -96,14 +96,31 @@ export async function ensureTenantSessionTables(schema: string): Promise<void> {
       `CREATE TABLE IF NOT EXISTS "${schema}".online_sessions (
         id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
         title VARCHAR(255) NOT NULL,
-        description TEXT,
+        description TEXT DEFAULT '',
+        meeting_type VARCHAR(20) NOT NULL DEFAULT 'SCHEDULED',
         start_time TIMESTAMPTZ NOT NULL,
-        duration_minutes INTEGER NOT NULL,
+        end_time TIMESTAMPTZ NOT NULL,
+        duration_minutes INTEGER NOT NULL DEFAULT 0,
         host_user_id UUID NOT NULL,
         meeting_url TEXT NOT NULL,
+        join_code VARCHAR(16),
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW()
       )`
+    );
+
+    // Migrate: add columns that may not exist on older tables
+    await client.query(`ALTER TABLE IF EXISTS "${schema}".online_sessions ADD COLUMN IF NOT EXISTS meeting_type VARCHAR(20) NOT NULL DEFAULT 'SCHEDULED'`);
+    await client.query(`ALTER TABLE IF EXISTS "${schema}".online_sessions ADD COLUMN IF NOT EXISTS end_time TIMESTAMPTZ`);
+    await client.query(`ALTER TABLE IF EXISTS "${schema}".online_sessions ADD COLUMN IF NOT EXISTS join_code VARCHAR(16)`);
+    await client.query(`ALTER TABLE IF EXISTS "${schema}".online_sessions ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'DRAFT'`);
+
+    // Back-fill end_time for rows created before this column existed
+    await client.query(
+      `UPDATE "${schema}".online_sessions
+       SET end_time = start_time + (duration_minutes || ' minutes')::interval
+       WHERE end_time IS NULL`
     );
 
     await client.query(
@@ -111,9 +128,13 @@ export async function ensureTenantSessionTables(schema: string): Promise<void> {
         session_id UUID NOT NULL,
         user_id UUID NOT NULL,
         invited_at TIMESTAMPTZ DEFAULT NOW(),
+        joined_at TIMESTAMPTZ,
         PRIMARY KEY (session_id, user_id)
       )`
     );
+
+    // Migrate: joined_at column
+    await client.query(`ALTER TABLE IF EXISTS "${schema}".online_session_participants ADD COLUMN IF NOT EXISTS joined_at TIMESTAMPTZ`);
   });
 }
 
