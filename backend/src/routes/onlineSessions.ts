@@ -157,7 +157,7 @@ router.use('/:domain/sessions/*', authenticate, resolveTenant, requireSameTenant
 ================================================================ */
 router.get(
   '/:domain/sessions/eligible-interns',
-  requirePolicy('conductOnlineSession'),
+  requirePolicy('createOnlineSession'),
   async (req: Request, res: Response) => {
     try {
       const schema = req.tenantSchema!;
@@ -194,7 +194,7 @@ router.get(
 ================================================================ */
 router.get(
   '/:domain/sessions',
-  requirePolicy('conductOnlineSession'),
+  requirePolicy('viewOnlineSession'),
   async (req: Request, res: Response) => {
     try {
       const schema = req.tenantSchema!;
@@ -348,7 +348,7 @@ router.get('/:domain/sessions/:id', async (req: Request, res: Response) => {
 ================================================================ */
 router.post(
   '/:domain/sessions',
-  requirePolicy('conductOnlineSession'),
+  requirePolicy('createOnlineSession'),
   async (req: Request, res: Response) => {
     try {
       const { error, value } = createSchema.validate(req.body);
@@ -433,7 +433,7 @@ router.post(
 ================================================================ */
 router.patch(
   '/:domain/sessions/:id',
-  requirePolicy('conductOnlineSession'),
+  requirePolicy('editOnlineSession'),
   async (req: Request, res: Response) => {
     try {
       const { error, value } = updateSchema.validate(req.body);
@@ -528,7 +528,7 @@ router.patch(
 ================================================================ */
 router.post(
   '/:domain/sessions/:id/cancel',
-  requirePolicy('conductOnlineSession'),
+  requirePolicy('cancelOnlineSession'),
   async (req: Request, res: Response) => {
     try {
       const schema = req.tenantSchema!;
@@ -616,6 +616,13 @@ router.get('/:domain/sessions/:id/join', async (req: Request, res: Response) => 
       res.status(403).json({ error: 'This session has not been published yet' });
       return;
     }
+
+    const requestedCode = (req.query.code as string | undefined)?.trim();
+    if (requestedCode && requestedCode.toUpperCase() !== session.join_code?.toUpperCase()) {
+      res.status(403).json({ error: 'Invalid meeting join code' });
+      return;
+    }
+
     // liveStatus is UPCOMING, SCHEDULED, or LIVE — all joinable
 
     // Is the user the host?
@@ -677,7 +684,7 @@ router.get('/:domain/sessions/:id/join', async (req: Request, res: Response) => 
 ================================================================ */
 router.delete(
   '/:domain/sessions/:id',
-  requirePolicy('conductOnlineSession'),
+  requirePolicy('editOnlineSession'),
   async (req: Request, res: Response) => {
     try {
       const schema = req.tenantSchema!;

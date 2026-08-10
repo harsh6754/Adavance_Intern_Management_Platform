@@ -51,6 +51,16 @@ export async function createNotification(
   }
 
   const { pool } = await import('../db');
+  await pool.query(`CREATE TABLE IF NOT EXISTS ${tenantTable(schema, 'notifications')} (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      user_id UUID NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      message TEXT,
+      type VARCHAR(50) DEFAULT 'INFO',
+      is_read BOOLEAN DEFAULT false,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`);
+
   await pool.query(
     `INSERT INTO ${tenantTable(schema, 'notifications')} (user_id, title, message, type)
      VALUES ($1, $2, $3, $4)`,

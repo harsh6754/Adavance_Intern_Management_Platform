@@ -17,7 +17,25 @@ const adminLoginSchema = Joi.object({
   password: Joi.string().required(),
 });
 
-const defaultCompanyAdminPermissions = ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'];
+const defaultCompanyAdminPermissions = [
+  'MANAGE_USERS',
+  'MANAGE_DEPARTMENTS',
+  'MANAGE_TEAMS',
+  'MANAGE_INTERNS',
+  'MANAGE_TASKS',
+  'ISSUE_CERTIFICATES',
+  'APPROVE_ATTENDANCE',
+  'VIEW_REPORTS',
+  'CONDUCT_ONLINE_SESSION',
+  'CREATE_ONLINE_SESSION',
+  'SCHEDULE_ONLINE_SESSION',
+  'VIEW_ONLINE_SESSION',
+  'EDIT_ONLINE_SESSION',
+  'CANCEL_ONLINE_SESSION',
+  'START_ONLINE_SESSION',
+  'JOIN_ONLINE_SESSION',
+  'MANAGE_ONLINE_SESSION_PARTICIPANTS',
+];
 
 router.get('/companies', async (_req: Request, res: Response) => {
   try {

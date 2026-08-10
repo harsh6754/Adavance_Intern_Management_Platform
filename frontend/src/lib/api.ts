@@ -85,7 +85,7 @@ export interface OnlineSession {
   durationMinutes: number;
   meetingUrl: string;
   hostName: string;
-  status: 'UPCOMING' | 'LIVE' | 'COMPLETED';
+  status: 'DRAFT' | 'SCHEDULED' | 'UPCOMING' | 'LIVE' | 'COMPLETED' | 'CANCELLED' | 'ENDED';
 }
 
 export interface OnlineSessionDetails extends OnlineSession {

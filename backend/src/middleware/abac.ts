@@ -11,6 +11,12 @@ export type AbacContext = {
 
 export type Policy = (ctx: AbacContext) => boolean | Promise<boolean>;
 
+function hasPermission(user: unknown, permission: string): boolean {
+  if (!user || typeof user !== 'object') return false;
+  const permissions = (user as { permissions?: unknown }).permissions;
+  return Array.isArray(permissions) && permissions.includes(permission);
+}
+
 const policies: Record<string, Policy> = {
   // Allow when user has role SUPER_ADMIN or is the resource owner
   manageUsers: (ctx) => {
@@ -30,7 +36,55 @@ const policies: Record<string, Policy> = {
     const user = ctx.req.user;
     if (!user) return false;
     if (user.role === 'SUPER_ADMIN') return true;
-    return Array.isArray(user.permissions) && user.permissions.includes('CONDUCT_ONLINE_SESSION');
+    return hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  viewOnlineSession: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'VIEW_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  createOnlineSession: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'CREATE_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  scheduleOnlineSession: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'SCHEDULE_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  editOnlineSession: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'EDIT_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  cancelOnlineSession: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'CANCEL_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  startOnlineSession: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'START_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  joinOnlineSession: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'JOIN_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+  },
+  manageOnlineSessionParticipants: (ctx) => {
+    const user = ctx.req.user;
+    if (!user) return false;
+    if (user.role === 'SUPER_ADMIN') return true;
+    return hasPermission(user, 'MANAGE_ONLINE_SESSION_PARTICIPANTS') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
   },
 };
 

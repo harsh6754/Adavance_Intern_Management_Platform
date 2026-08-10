@@ -391,8 +391,15 @@ function JoinModal({ result, onClose }: { result: JoinResult; onClose: () => voi
 export default function OnlineSessionsPage({ params }: { params: { domain: string } }) {
   const { user } = useAuth();
   const api = useApi();
-  const isIntern  = user?.role === 'INTERN';
-  const canCreate = !isIntern && (user?.permissions ?? []).includes('CONDUCT_ONLINE_SESSION');
+  const isIntern = user?.role === 'INTERN';
+  const canCreate = !isIntern && (
+    user?.role === 'SUPER_ADMIN' ||
+    (user?.permissions ?? []).some((permission) => [
+      'CONDUCT_ONLINE_SESSION',
+      'CREATE_ONLINE_SESSION',
+      'SCHEDULE_ONLINE_SESSION',
+    ].includes(permission))
+  );
 
   /* data */
   const [sessions, setSessions]     = useState<Session[]>([]);

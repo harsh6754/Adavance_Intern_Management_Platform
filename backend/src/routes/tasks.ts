@@ -146,6 +146,9 @@ async function persistTaskAttachments(schema: string, taskId: string, userId: st
 }
 
 async function ensureTaskAssignmentSchema(schema: string): Promise<void> {
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks')} ADD COLUMN IF NOT EXISTS instructions TEXT`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks')} ADD COLUMN IF NOT EXISTS start_date TIMESTAMPTZ`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks')} ADD COLUMN IF NOT EXISTS due_date TIMESTAMPTZ`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS assigned_by UUID`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ DEFAULT NOW()`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ`);
@@ -159,6 +162,18 @@ async function ensureTaskAssignmentSchema(schema: string): Promise<void> {
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS reviewed_by UUID`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ`);
   await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`);
+
+  await query(`CREATE TABLE IF NOT EXISTS ${tenantTable(schema, 'task_attachments')} (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    task_id UUID NOT NULL,
+    attachment_type VARCHAR(20) NOT NULL,
+    file_name VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(255) NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    uploaded_by UUID NOT NULL,
+    file_data BYTEA NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`);
 
   await query(`CREATE TABLE IF NOT EXISTS ${tenantTable(schema, 'task_submissions')} (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -425,21 +440,36 @@ router.post('/:domain/tasks', requireMinRole('TEAM_LEAD'), async (req: Request, 
       );
     } catch (err) {
       const msg = (err as Error).message || '';
-      if (msg.includes('instructions') && msg.includes('column')) {
+      const missingInstructions = msg.includes('instructions') && msg.includes('column');
+      const missingStartDate = msg.includes('start_date') && msg.includes('column');
+      const missingDueDate = msg.includes('due_date') && msg.includes('column');
+
+      if (missingInstructions || missingStartDate || missingDueDate) {
+        const columns = ['title', 'description'];
+        const values: any[] = [value.title, value.description];
+
+        if (!missingInstructions) {
+          columns.push('instructions');
+          values.push(value.instructions || null);
+        }
+
+        columns.push('assigned_to', 'assigned_by', 'team_id', 'priority');
+        values.push(resolvedAssignees[0] || null, req.user!.userId, value.teamId, value.priority);
+
+        if (!missingStartDate) {
+          columns.push('start_date');
+          values.push(value.startDate || null);
+        }
+
+        if (!missingDueDate) {
+          columns.push('due_date');
+          values.push(value.dueDate || null);
+        }
+
+        const placeholders = columns.map((_, index) => `$${index + 1}`).join(', ');
         task = await queryOne(
-          `INSERT INTO ${tenantTable(schema, 'tasks')}
-           (title, description, assigned_to, assigned_by, team_id, priority, start_date, due_date)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-          [
-            value.title,
-            value.description,
-            resolvedAssignees[0] || null,
-            req.user!.userId,
-            value.teamId,
-            value.priority,
-            value.startDate || null,
-            value.dueDate || null,
-          ]
+          `INSERT INTO ${tenantTable(schema, 'tasks')} (${columns.join(', ')}) VALUES (${placeholders}) RETURNING *`,
+          values
         );
       } else {
         throw err;
@@ -725,7 +755,7 @@ router.patch('/:domain/tasks/:id/assignees/:userId/review', requireMinRole('TEAM
            completion_status = $5,
            completed_at = CASE WHEN $1 = 'COMPLETED' THEN COALESCE(completed_at, NOW()) ELSE completed_at END,
            updated_at = NOW()
-       WHERE task_id = $2 AND user_id = $3 RETURNING *`,
+       WHERE task_id = $6 AND user_id = $7 RETURNING *`,
       [finalStatus, finalReviewStatus, feedback, req.user!.userId, isLate ? 'LATE' : 'ON_TIME', req.params.id, req.params.userId]
     );
 
@@ -739,7 +769,8 @@ router.patch('/:domain/tasks/:id/assignees/:userId/review', requireMinRole('TEAM
     await createNotification(schema, req.params.userId, 'Task Review Updated', `Your task has been ${finalReviewStatus.toLowerCase()}.`, 'TASK');
     res.json(updatedAssignment);
   } catch (err) {
-    res.status(500).json({ error: 'Failed to review task submission' });
+    console.error('Failed to review task submission', err);
+    res.status(500).json({ error: (err as Error).message || 'Failed to review task submission' });
   }
 });
 

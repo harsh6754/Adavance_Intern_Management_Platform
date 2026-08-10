@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { io, Socket } from 'socket.io-client';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { OnlineSessionDetails } from '@/lib/api';
@@ -21,27 +23,46 @@ interface ChatMessage {
   createdAt: string;
 }
 
+interface JoinResult {
+  sessionId: string;
+  title: string;
+  meetingUrl: string;
+  joinToken: string;
+  expiresAt: string;
+  isHost: boolean;
+  status: string;
+}
+
 export default function SessionRoomPage({ params }: { params: { domain: string; sessionId: string } }) {
-  const { user } = useAuth();
+  const { user, token, isLoading: authLoading } = useAuth();
   const apiClient = useApi();
+  const searchParams = useSearchParams();
+  const meetingCode = searchParams.get('code');
   const [session, setSession] = useState<OnlineSessionDetails | null>(null);
   const [presence, setPresence] = useState<PresenceEntry[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [joined, setJoined] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [joinResult, setJoinResult] = useState<JoinResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-
+  const [joinError, setJoinError] = useState('');
+  const [socketConnected, setSocketConnected] = useState(false);
+  const socketRef = useRef<Socket | null>(null);
   const isHost = Boolean(user && session?.hostUserId && user.id === session.hostUserId);
   const channelName = useMemo(() => `online-session-${params.sessionId}`, [params.sessionId]);
+  const socketBaseUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api$/, '') || 'http://localhost:4000';
 
   useEffect(() => {
     let channel: BroadcastChannel | null = null;
 
     const load = async () => {
+      if (authLoading || !user) return;
       try {
         const data = await apiClient.get<OnlineSessionDetails>(`/${params.domain}/sessions/${params.sessionId}`);
         setSession(data);
+        setError('');
         setPresence(
           (data.participants || []).map((participant) => ({
             userId: participant.id,
@@ -82,10 +103,62 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
     return () => {
       if (channel) channel.close();
     };
-  }, [apiClient, channelName, params.domain, params.sessionId]);
+  }, [apiClient, authLoading, channelName, params.domain, params.sessionId, user]);
+
+  const handleJoinSession = async () => {
+    if (!user) {
+      setJoinError('You must be logged in to join this session.');
+      return;
+    }
+    setJoinError('');
+    setJoining(true);
+    try {
+      const result = await apiClient.get<JoinResult>(
+        `/${params.domain}/sessions/${params.sessionId}/join${meetingCode ? `?code=${encodeURIComponent(meetingCode)}` : ''}`
+      );
+      setJoinResult(result);
+      setJoined(true);
+      if (typeof window !== 'undefined' && result.meetingUrl) {
+        window.location.href = result.meetingUrl;
+      }
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : 'Unable to join session.');
+    } finally {
+      setJoining(false);
+    }
+  };
 
   useEffect(() => {
-    if (!user || !session || !joined) return;
+    if (!meetingCode || authLoading || !user || !session || joined) return;
+    handleJoinSession();
+  }, [apiClient, authLoading, meetingCode, params.domain, params.sessionId, session, joined, user]);
+
+  useEffect(() => {
+    if (!user || !joined || !session) return;
+
+    const socket = io(socketBaseUrl, {
+      transports: ['websocket'],
+      auth: { token: token || undefined },
+    });
+
+    socket.on('connect', () => {
+      setSocketConnected(true);
+      socket.emit('join-session', params.sessionId);
+    });
+
+    socket.on('joined-session', (sessionId: string) => {
+      console.log('Joined socket room', sessionId);
+    });
+
+    socket.on('session-message', (payload: ChatMessage) => {
+      setMessages((current) => [...current, payload]);
+    });
+
+    socket.on('disconnect', () => {
+      setSocketConnected(false);
+    });
+
+    socketRef.current = socket;
 
     const entry: PresenceEntry = {
       userId: user.id,
@@ -104,19 +177,23 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       const filtered = current.filter((item) => item.userId !== user.id);
       return [...filtered, entry];
     });
-  }, [channelName, joined, session, user]);
 
-  useEffect(() => {
     return () => {
-      if (!user || !joined || typeof BroadcastChannel === 'undefined') return;
-      const channel = new BroadcastChannel(channelName);
-      channel.postMessage({ type: 'leave', userId: user.id });
-      channel.close();
+      if (typeof BroadcastChannel !== 'undefined' && user && joined) {
+        const channel = new BroadcastChannel(channelName);
+        channel.postMessage({ type: 'leave', userId: user.id });
+        channel.close();
+      }
+      if (socketRef.current) {
+        socketRef.current.emit('leave-session', params.sessionId);
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
     };
-  }, [channelName, joined, user]);
+  }, [channelName, joined, params.domain, params.sessionId, session, socketBaseUrl, user]);
 
   const sendMessage = () => {
-    if (!draft.trim() || !user || typeof BroadcastChannel === 'undefined') return;
+    if (!draft.trim() || !user) return;
     const message: ChatMessage = {
       id: `${user.id}-${Date.now()}`,
       userId: user.id,
@@ -124,9 +201,21 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       text: draft.trim(),
       createdAt: new Date().toISOString(),
     };
-    const channel = new BroadcastChannel(channelName);
-    channel.postMessage({ type: 'message', message });
-    channel.close();
+
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('session-message', {
+        sessionId: params.sessionId,
+        userId: user.id,
+        name: message.name,
+        text: message.text,
+        createdAt: message.createdAt,
+      });
+    } else if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel(channelName);
+      channel.postMessage({ type: 'message', message });
+      channel.close();
+    }
+
     setMessages((current) => [...current, message]);
     setDraft('');
   };
@@ -190,8 +279,8 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
                 <h3 className="text-lg font-semibold">Live room</h3>
                 <p className="text-sm text-gray-500">Host and interns can join and discuss in real time.</p>
               </div>
-              <button onClick={() => setJoined(true)} className="btn-primary">
-                {joined ? 'Joined' : 'Join live room'}
+              <button onClick={handleJoinSession} className="btn-primary" disabled={joining}>
+                {joining ? 'Joining…' : joined ? 'Joined' : 'Join live room'}
               </button>
             </div>
 

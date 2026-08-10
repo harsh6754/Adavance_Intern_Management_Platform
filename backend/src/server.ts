@@ -1,6 +1,8 @@
 import dotenv from 'dotenv';
+import { createServer } from 'http';
 import app from './app';
 import { pool, ensurePlatformCmsTables } from './db';
+import { initSocketServer } from './socket';
 
 dotenv.config();
 
@@ -27,8 +29,11 @@ async function start() {
     await ensurePlatformCmsTables();
     console.log('Platform CMS tables are ready');
 
-    app.listen(PORT, () => {
-      console.log(`API server running on http://localhost:${PORT}`);
+    const server = createServer(app);
+    initSocketServer(server);
+
+    server.listen(PORT, () => {
+      console.log(`API server and socket server running on http://localhost:${PORT}`);
     });
   } catch (err) {
     console.error('Failed to start server:', err);
