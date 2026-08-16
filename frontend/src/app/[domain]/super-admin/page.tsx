@@ -3,19 +3,13 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import { DashboardBarChart, DashboardLineChart, DashboardPieChart } from '@/components/ChartWidgets';
 import { SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton } from '@/components/SuperAdminShell';
 import { useAuth, useApi } from '@/lib/auth-context';
-import { Line, Bar, Pie } from 'react-chartjs-2';
-import {
-  Chart as ChartJS, CategoryScale, LinearScale, BarElement,
-  LineElement, PointElement, ArcElement, Title, Tooltip, Legend,
-} from 'chart.js';
 import {
   Building2, Users, GraduationCap, TrendingUp, Clock, ShieldCheck,
-  CheckCircle2, XCircle, PauseCircle, AlertCircle, ArrowRight,
+  CheckCircle2, XCircle, PauseCircle, ArrowRight,
 } from 'lucide-react';
-
-ChartJS.register(CategoryScale, LinearScale, BarElement, LineElement, PointElement, ArcElement, Title, Tooltip, Legend);
 
 interface DashTotals {
   totalCompanies: number; activeCompanies: number; pendingCompanies: number;
@@ -158,13 +152,13 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
               <div className="sa-grid-2">
                 <SACard title="Company Registration Trend" subtitle="Monthly onboarding volume">
                   {trendChart && (data.companyRegistrationTrend ?? []).length > 0
-                    ? <Line data={trendChart} options={{ ...CHART_OPTS, plugins: { ...CHART_OPTS.plugins } }} />
+                    ? <DashboardLineChart data={trendChart} options={{ ...CHART_OPTS, plugins: { ...CHART_OPTS.plugins } }} />
                     : <SAEmpty icon={<TrendingUp size={20} />} title="No trend data" sub="No registration history is available." />}
                 </SACard>
 
                 <SACard title="Company Status Distribution">
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem', alignItems: 'center' }}>
-                    {statusChart && (data.companyRegistrationTrend ?? []).length > 0 ? <Pie data={statusChart} options={{ plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }} /> : <SAEmpty icon={<Building2 size={20} />} title="No company status data" sub="No company statuses are stored yet." />}
+                    {statusChart && (data.companyRegistrationTrend ?? []).length > 0 ? <DashboardPieChart data={statusChart} options={{ plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }} /> : <SAEmpty icon={<Building2 size={20} />} title="No company status data" sub="No company statuses are stored yet." />}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                       {[
                         { label: 'Active',    val: t?.activeCompanies,    color: '#22c55e' },
@@ -190,7 +184,7 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
         <div className="sa-grid-2">
           {empChart && (
             <SACard title="Top Companies by Employees">
-              <Bar data={empChart} options={CHART_OPTS} />
+              <DashboardBarChart data={empChart} options={CHART_OPTS} />
             </SACard>
           )}
 

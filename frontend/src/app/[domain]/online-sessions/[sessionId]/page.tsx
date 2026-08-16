@@ -3,10 +3,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { io, Socket } from 'socket.io-client';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { OnlineSessionDetails } from '@/lib/api';
+
+type SocketClient = {
+  connected: boolean;
+  on: (event: string, handler: (...args: any[]) => void) => void;
+  off: (event: string, handler?: (...args: any[]) => void) => void;
+  emit: (event: string, ...args: any[]) => void;
+  disconnect: () => void;
+};
 
 interface PresenceEntry {
   userId: string;
@@ -49,7 +56,7 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
   const [error, setError] = useState('');
   const [joinError, setJoinError] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
-  const socketRef = useRef<Socket | null>(null);
+  const socketRef = useRef<SocketClient | null>(null);
   const isHost = Boolean(user && session?.hostUserId && user.id === session.hostUserId);
   const channelName = useMemo(() => `online-session-${params.sessionId}`, [params.sessionId]);
   const socketBaseUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api$/, '') || 'http://localhost:4000';
@@ -136,49 +143,55 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
   useEffect(() => {
     if (!user || !joined || !session) return;
 
-    const socket = io(socketBaseUrl, {
-      transports: ['websocket'],
-      auth: { token: token || undefined },
-    });
+    let cancelled = false;
 
-    socket.on('connect', () => {
-      setSocketConnected(true);
-      socket.emit('join-session', params.sessionId);
-    });
+    const initializeSocket = async () => {
+      const { io } = await import('socket.io-client');
+      if (cancelled) return;
 
-    socket.on('joined-session', (sessionId: string) => {
-      console.log('Joined socket room', sessionId);
-    });
+      const socket: SocketClient = io(socketBaseUrl, {
+        transports: ['websocket'],
+        auth: { token: token || undefined },
+      });
 
-    socket.on('session-message', (payload: ChatMessage) => {
-      setMessages((current) => [...current, payload]);
-    });
+      const onConnect = () => {
+        setSocketConnected(true);
+        socket.emit('join-session', params.sessionId);
+      };
 
-    socket.on('disconnect', () => {
-      setSocketConnected(false);
-    });
+      const onSessionMessage = (payload: ChatMessage) => {
+        setMessages((current) => [...current, payload]);
+      };
 
-    socketRef.current = socket;
+      socket.on('connect', onConnect);
+      socket.on('joined-session', () => undefined);
+      socket.on('session-message', onSessionMessage);
+      socket.on('disconnect', () => setSocketConnected(false));
+      socketRef.current = socket;
 
-    const entry: PresenceEntry = {
-      userId: user.id,
-      name: `${user.firstName} ${user.lastName}`,
-      role: user.role,
-      joinedAt: new Date().toISOString(),
+      const entry: PresenceEntry = {
+        userId: user.id,
+        name: `${user.firstName} ${user.lastName}`,
+        role: user.role,
+        joinedAt: new Date().toISOString(),
+      };
+
+      if (typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel(channelName);
+        channel.postMessage({ type: 'presence', user: entry });
+        channel.close();
+      }
+
+      setPresence((current) => {
+        const filtered = current.filter((item) => item.userId !== user.id);
+        return [...filtered, entry];
+      });
     };
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel(channelName);
-      channel.postMessage({ type: 'presence', user: entry });
-      channel.close();
-    }
-
-    setPresence((current) => {
-      const filtered = current.filter((item) => item.userId !== user.id);
-      return [...filtered, entry];
-    });
+    initializeSocket();
 
     return () => {
+      cancelled = true;
       if (typeof BroadcastChannel !== 'undefined' && user && joined) {
         const channel = new BroadcastChannel(channelName);
         channel.postMessage({ type: 'leave', userId: user.id });
@@ -190,7 +203,7 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
         socketRef.current = null;
       }
     };
-  }, [channelName, joined, params.domain, params.sessionId, session, socketBaseUrl, user]);
+  }, [channelName, joined, params.domain, params.sessionId, session, socketBaseUrl, token, user]);
 
   const sendMessage = () => {
     if (!draft.trim() || !user) return;

@@ -2,21 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { DashboardLayout, StatCard } from '@/components/DashboardLayout';
+import { DashboardBarChart, DashboardDoughnutChart } from '@/components/ChartWidgets';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { DashboardAnalytics } from '@/lib/api';
-import { Bar, Doughnut } from 'react-chartjs-2';
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  ArcElement,
-} from 'chart.js';
-
-ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Title, Tooltip, Legend);
 
 export default function DashboardPage({ params }: { params: { domain: string } }) {
   const { user } = useAuth();
@@ -90,7 +78,7 @@ export default function DashboardPage({ params }: { params: { domain: string } }
                   <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">Live</span>
                 </div>
                 {chartData && analytics.departmentBreakdown.length > 0 ? (
-                  <Bar data={chartData} options={{ responsive: true, plugins: { legend: { display: false } } }} />
+                  <DashboardBarChart data={chartData} options={{ responsive: true, plugins: { legend: { display: false } } }} />
                 ) : (
                   <p className="text-sm text-slate-500">No intern data available yet.</p>
                 )}
@@ -100,7 +88,7 @@ export default function DashboardPage({ params }: { params: { domain: string } }
                 <h3 className="font-semibold text-slate-900">Task Distribution</h3>
                 {taskChartData ? (
                   <div className="mt-4">
-                    <Doughnut data={taskChartData} options={{ responsive: true, plugins: { legend: { position: 'bottom' } } }} />
+                    <DashboardDoughnutChart data={taskChartData} options={{ responsive: true, plugins: { legend: { position: 'bottom' } } }} />
                   </div>
                 ) : (
                   <p className="text-sm text-slate-500">No task data available yet.</p>

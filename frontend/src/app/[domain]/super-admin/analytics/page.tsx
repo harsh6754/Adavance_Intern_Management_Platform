@@ -2,18 +2,12 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import { DashboardBarChart, DashboardLineChart, DashboardDoughnutChart } from '@/components/ChartWidgets';
 import {
   SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SAEmpty, SASkeleton,
 } from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
-import { Bar, Line, Doughnut } from 'react-chartjs-2';
-import {
-  Chart as ChartJS, CategoryScale, LinearScale, BarElement,
-  LineElement, PointElement, ArcElement, Title, Tooltip, Legend,
-} from 'chart.js';
 import { BarChart3, Users, Building2, TrendingUp } from 'lucide-react';
-
-ChartJS.register(CategoryScale, LinearScale, BarElement, LineElement, PointElement, ArcElement, Title, Tooltip, Legend);
 
 interface AnalyticsSummary {
   userDistribution: { label: string; value: number }[];
@@ -130,7 +124,7 @@ export default function PlatformAnalyticsPage({ params }: { params: { domain: st
             {/* Registration trend */}
             <SACard title="Company Registration Trend" subtitle="Monthly new company onboarding volume">
               {trendChart
-                ? <Line data={trendChart} options={{ ...CHART_OPTS, plugins: { ...CHART_OPTS.plugins } }} />
+                ? <DashboardLineChart data={trendChart} options={{ ...CHART_OPTS, plugins: { ...CHART_OPTS.plugins } }} />
                 : <SAEmpty icon={<TrendingUp size={20} />} title="No trend data yet" />}
             </SACard>
 
@@ -139,7 +133,7 @@ export default function PlatformAnalyticsPage({ params }: { params: { domain: st
               <SACard title="User Distribution" subtitle="Users broken down by role type">
                 {userDistChart ? (
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', alignItems: 'center' }}>
-                    <Doughnut data={userDistChart} options={{ plugins: { legend: { display: false } }, cutout: '68%' }} />
+                    <DashboardDoughnutChart data={userDistChart} options={{ plugins: { legend: { display: false } }, cutout: '68%' }} />
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
                       {data.userDistribution.map((r, i) => (
                         <div key={r.label} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
@@ -157,7 +151,7 @@ export default function PlatformAnalyticsPage({ params }: { params: { domain: st
               {/* Company status bar */}
               <SACard title="Company Status Breakdown" subtitle="Count of companies by current status">
                 {statusChart
-                  ? <Bar data={statusChart} options={CHART_OPTS} />
+                  ? <DashboardBarChart data={statusChart} options={CHART_OPTS} />
                   : <SAEmpty icon={<Building2 size={20} />} title="No status data" />}
               </SACard>
             </div>
