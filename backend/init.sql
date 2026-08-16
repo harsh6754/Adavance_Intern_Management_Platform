@@ -99,6 +99,17 @@ CREATE TABLE IF NOT EXISTS landing_page_media (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Company types lookup table
+CREATE TABLE IF NOT EXISTS company_types (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        name VARCHAR(100) NOT NULL UNIQUE,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+INSERT INTO company_types (name) VALUES
+    ('Enterprise'), ('Startup'), ('University'), ('Government')
+ON CONFLICT (name) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS platform_notifications (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     title VARCHAR(255) NOT NULL,

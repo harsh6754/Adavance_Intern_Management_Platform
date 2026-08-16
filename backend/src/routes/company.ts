@@ -452,6 +452,44 @@ router.get('/platform-dashboard', authenticate, requirePlatformAdmin, async (_re
   }
 });
 
+// Update company status by domain (used by frontend platform admin)
+router.patch('/:domain/status', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const domain = req.params.domain.toLowerCase();
+    const { status } = req.body as { status?: string };
+    if (!status) {
+      res.status(400).json({ error: 'Missing status' });
+      return;
+    }
+
+    const result = await withTransaction(async (client) => {
+      const company = (await client.query('SELECT id, schema_name, company_code FROM companies WHERE domain = $1', [domain])).rows[0];
+      if (!company) return { notFound: true } as any;
+
+      const upper = String(status).toUpperCase();
+      if (upper === 'ACTIVE') {
+        await client.query('SELECT create_tenant_schema($1, $2)', [company.schema_name, company.company_code]);
+        await ensureTenantUserPermissions(company.schema_name, client);
+      }
+      if (upper === 'SUSPENDED') {
+        try { await client.query(`UPDATE "${company.schema_name}".users SET is_active = false`); } catch (e) { }
+      }
+
+      const updated = await client.query('UPDATE companies SET status = $1, updated_at = NOW() WHERE domain = $2 RETURNING *', [upper, domain]);
+      return { company: updated.rows[0] };
+    });
+
+    if ((result as any).notFound) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+    res.json({ message: 'Status updated', company: (result as any).company });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update status' });
+  }
+});
+
 router.get('/:domain', async (req: Request, res: Response) => {
   try {
     const company = await queryOne(
@@ -467,6 +505,17 @@ router.get('/:domain', async (req: Request, res: Response) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to fetch company' });
+  }
+});
+
+// Public: list company type options for registration
+router.get('/types', async (_req: Request, res: Response) => {
+  try {
+    const types = await query<{ id: string; name: string }>('SELECT id, name FROM company_types ORDER BY name');
+    res.json(types);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load company types' });
   }
 });
 
@@ -564,6 +613,100 @@ router.get('/:domain/documents', authenticate, async (req: Request, res: Respons
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load company verification documents' });
+  }
+});
+
+router.post('/:id/activate', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const companyId = req.params.id;
+    const result = await withTransaction(async (client) => {
+      const company = (await client.query('SELECT id, name, domain, company_code, schema_name, status FROM companies WHERE id = $1', [companyId])).rows[0];
+      if (!company) {
+        return { notFound: true } as any;
+      }
+
+      // ensure tenant schema exists and permissions
+      await client.query('SELECT create_tenant_schema($1, $2)', [company.schema_name, company.company_code]);
+      await ensureTenantUserPermissions(company.schema_name, client);
+
+      const updated = await client.query('UPDATE companies SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *', ['ACTIVE', companyId]);
+      return { company: updated.rows[0] };
+    });
+
+    if ((result as any).notFound) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+
+    res.json({ message: 'Company activated', company: (result as any).company });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to activate company' });
+  }
+});
+
+router.post('/:id/deactivate', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const companyId = req.params.id;
+    const result = await withTransaction(async (client) => {
+      const company = (await client.query('SELECT id, name, domain, company_code, schema_name, status FROM companies WHERE id = $1', [companyId])).rows[0];
+      if (!company) {
+        return { notFound: true } as any;
+      }
+
+      // mark tenant users inactive to prevent sign-in
+      try {
+        await client.query(`UPDATE "${company.schema_name}".users SET is_active = false`);
+      } catch (e) {
+        // if tenant schema or users table doesn't exist, ignore
+      }
+
+      const updated = await client.query('UPDATE companies SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *', ['SUSPENDED', companyId]);
+      return { company: updated.rows[0] };
+    });
+
+    if ((result as any).notFound) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+
+    res.json({ message: 'Company deactivated', company: (result as any).company });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to deactivate company' });
+  }
+});
+
+router.delete('/:id', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
+  try {
+    const companyId = req.params.id;
+    await withTransaction(async (client) => {
+      const companyRow = (await client.query('SELECT id, name, domain, company_code, schema_name FROM companies WHERE id = $1', [companyId])).rows[0];
+      if (!companyRow) {
+        throw Object.assign(new Error('Company not found'), { code: 'NOT_FOUND' });
+      }
+
+      const schemaName = companyRow.schema_name;
+
+      // drop tenant schema and all its objects
+      try {
+        await client.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+      } catch (e) {
+        // ignore errors dropping schema
+      }
+
+      // remove company record (will cascade to company_documents etc.)
+      await client.query('DELETE FROM companies WHERE id = $1', [companyId]);
+    });
+
+    res.json({ message: 'Company and all tenant data deleted' });
+  } catch (err: any) {
+    console.error(err);
+    if (err && err.code === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to delete company' });
   }
 });
 

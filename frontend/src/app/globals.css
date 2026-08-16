@@ -434,6 +434,21 @@ body {
   to { transform: rotate(360deg); }
 }
 
+/* App loader for global layout */
+.app-loader {
+  display: inline-block;
+  width: 88px;
+  height: 88px;
+  -webkit-mask-image: linear-gradient(90deg, transparent, black);
+  animation: float 1.8s ease-in-out infinite;
+}
+
+@keyframes float {
+  0% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+  100% { transform: translateY(0); }
+}
+
 /* error banner */
 .login-error {
   display: flex;

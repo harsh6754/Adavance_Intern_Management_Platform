@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAuth } from '@/lib/auth-context';
+import AppIcon from './AppIcon';
 
 type NavItem = {
   href: string;
@@ -74,7 +75,16 @@ export function DashboardLayout({ domain, children }: { domain: string; children
   }, [ready, router, user, company, domain]);
 
   if (isLoading || !ready || !user || !company || company.domain !== domain) {
-    return <div className="min-h-screen flex items-center justify-center bg-slate-50">Loading...</div>;
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+          <div className="app-loader" aria-hidden>
+            <AppIcon size={88} />
+          </div>
+          <div className="text-sm text-slate-500">Loading…</div>
+        </div>
+      </div>
+    );
   }
 
   const userLevel = ROLE_LEVEL[user.role] || 0;
@@ -179,12 +189,27 @@ export function DashboardLayout({ domain, children }: { domain: string; children
   );
 }
 
-export function StatCard({ title, value, subtitle, color }: { title: string; value: string | number; subtitle?: string; color?: string }) {
+export function StatCard({ title, value, subtitle, color, icon, trend }: { title: string; value: string | number; subtitle?: string; color?: string; icon?: React.ReactNode; trend?: { direction: 'up' | 'down'; percent: number } }) {
   return (
-    <div className="card">
-      <p className="text-sm font-medium text-slate-500">{title}</p>
-      <p className="mt-2 text-3xl font-bold" style={{ color: color || '#0f172a' }}>{value}</p>
-      {subtitle && <p className="mt-1 text-xs text-slate-400">{subtitle}</p>}
+    <div className="card" style={{ padding: '1rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div>
+          <p className="text-sm font-medium text-slate-500">{title}</p>
+          <p className="mt-2 text-2xl font-semibold" style={{ color: color || '#0f172a' }}>{value}</p>
+          {subtitle && <p className="mt-1 text-xs text-slate-400">{subtitle}</p>}
+        </div>
+        {icon && (
+          <div style={{ width: 48, height: 48, borderRadius: 12, background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {icon}
+          </div>
+        )}
+      </div>
+      {trend && (
+        <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ fontSize: 12, color: trend.direction === 'up' ? '#16a34a' : '#dc2626', fontWeight: 700 }}>{trend.direction === 'up' ? `+${trend.percent}%` : `-${trend.percent}%`}</div>
+          <div style={{ fontSize: 12, color: '#64748b' }}>vs last week</div>
+        </div>
+      )}
     </div>
   );
 }

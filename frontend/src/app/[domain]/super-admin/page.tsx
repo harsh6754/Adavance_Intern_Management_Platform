@@ -252,6 +252,17 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
                         style={{ display:'inline-flex',alignItems:'center',gap:'0.25rem',fontSize:'0.78rem',color:'#2563eb',textDecoration:'none' }}>
                         Review <ArrowRight size={11} />
                       </a>
+                      <button style={{ marginLeft: 8 }} className="sa-btn red sm" onClick={async () => {
+                        if (!confirm(`Delete company "${co.name}" and all tenant data? This cannot be undone.`)) return;
+                        try {
+                          await api.delete(`/company/${co.id}`);
+                          setActionMsg('Company deleted');
+                          const fresh = await api.get<DashData>('/platform/dashboard');
+                          setData(fresh);
+                        } catch (err:any) { setActionMsg(err?.message || 'Delete failed'); }
+                      }}>
+                        Delete
+                      </button>
                     </td>
                   </tr>
                 ))}

@@ -54,11 +54,11 @@ export default function DashboardPage({ params }: { params: { domain: string } }
           <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
             <div>
               <p className="text-sm uppercase tracking-[0.3em] text-blue-100">Company Portal</p>
-              <h2 className="mt-2 text-2xl font-semibold">
-                {isIntern ? `Welcome back, ${user?.firstName || 'Intern'}` : `Welcome back, ${user?.firstName || 'Team'}`} 
+              <h2 className="mt-2 text-3xl font-bold">
+                {isIntern ? `Welcome back, ${user?.firstName || 'Intern'}` : `Welcome back, ${user?.firstName || 'Team'}`}
               </h2>
-              <p className="mt-2 text-sm text-blue-100">
-                {isIntern ? 'Track your tasks, attendance, and company updates in one place.' : 'Monitor your company’s workforce, intern progress, and approvals from one workspace.'}
+              <p className="mt-2 text-sm text-blue-100 max-w-2xl">
+                {isIntern ? 'Track your tasks, attendance, and company updates in one place.' : 'Monitor your company’s workforce, intern progress, and approvals from one workspace. Use the quick actions to perform common admin tasks.'}
               </p>
             </div>
             <div className="rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm backdrop-blur">
@@ -110,31 +110,40 @@ export default function DashboardPage({ params }: { params: { domain: string } }
 
             <div className="grid gap-6 lg:grid-cols-[1.4fr_0.8fr]">
               <div className="card">
-                <h3 className="font-semibold text-slate-900">Today’s Activity</h3>
-                <div className="mt-4 space-y-3">
-                  {[
-                    'Harsh checked in for the day',
-                    'New leave request submitted by Priya',
-                    'Task review completed by Rahul',
-                    'Online session scheduled for 3:00 PM',
-                  ].map((item, index) => (
-                    <div key={item} className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50 px-3 py-3">
-                      <div className="mt-1 h-2.5 w-2.5 rounded-full bg-blue-600" />
-                      <div>
-                        <p className="text-sm font-medium text-slate-800">{item}</p>
-                        <p className="text-xs text-slate-500">{['09:30 AM', '10:15 AM', '11:40 AM', '01:00 PM'][index]}</p>
+                  <h3 className="font-semibold text-slate-900">Today’s Activity</h3>
+                  <div className="mt-4 space-y-3">
+                    {[
+                      { actor: 'Harsh', text: 'checked in for the day', time: '09:30 AM' },
+                      { actor: 'Priya', text: 'submitted a leave request', time: '10:15 AM' },
+                      { actor: 'Rahul', text: 'completed task review', time: '11:40 AM' },
+                      { actor: 'Anita', text: 'scheduled an online session', time: '01:00 PM' },
+                    ].map((item, index) => (
+                      <div key={`${item.actor}-${index}`} className="flex items-center gap-3 rounded-xl border border-slate-100 bg-white px-3 py-3">
+                        <div className="h-10 w-10 flex-shrink-0 rounded-full bg-slate-100 text-center leading-10 font-semibold text-slate-700">{item.actor[0]}</div>
+                        <div style={{ flex: 1 }}>
+                          <p className="text-sm font-medium text-slate-800">{item.actor} <span className="font-normal text-slate-600">{item.text}</span></p>
+                          <p className="text-xs text-slate-500">{item.time}</p>
+                        </div>
+                        <div>
+                          <button className="rounded-md bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700">View</button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
 
               <div className="card">
                 <h3 className="font-semibold text-slate-900">Quick Actions</h3>
                 <div className="mt-4 grid gap-2">
-                  {['Add Intern', 'Assign Task', 'Review Leave', 'Create Session'].map((action) => (
-                    <button key={action} className="rounded-xl border border-slate-200 px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50">
-                      {action}
+                  {[
+                    { label: 'Add Intern', color: 'bg-emerald-50 text-emerald-700' },
+                    { label: 'Assign Task', color: 'bg-blue-50 text-blue-700' },
+                    { label: 'Review Leave', color: 'bg-amber-50 text-amber-700' },
+                    { label: 'Create Session', color: 'bg-violet-50 text-violet-700' },
+                  ].map((action) => (
+                    <button key={action.label} className={`flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-sm font-medium hover:shadow-sm ${action.color}`}>
+                      <span>{action.label}</span>
+                      <span className="text-xs text-slate-500">Quick</span>
                     </button>
                   ))}
                 </div>

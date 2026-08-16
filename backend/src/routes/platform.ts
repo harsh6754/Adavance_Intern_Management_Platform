@@ -186,6 +186,24 @@ router.get('/companies', authenticate, requirePlatformAdmin, async (_req, res) =
   }
 });
 
+// Platform admin: manage company types
+router.post('/company-types', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const { name } = req.body as { name?: string };
+    if (!name || !String(name).trim()) {
+      res.status(400).json({ error: 'Invalid name' });
+      return;
+    }
+    const trimmed = String(name).trim();
+    await query('INSERT INTO company_types (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', [trimmed]);
+    const types = await query<{ id: string; name: string }>('SELECT id, name FROM company_types ORDER BY name');
+    res.json(types);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to create company type' });
+  }
+});
+
 router.get('/companies/:domain', authenticate, requirePlatformAdmin, async (req, res) => {
   try {
     const company = await queryOne<{

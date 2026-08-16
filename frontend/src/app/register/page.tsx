@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useToast } from '@/components/Toast';
@@ -214,6 +214,19 @@ export default function RegisterPage() {
   const strength = pwStrength(form.password);
   const progress = ((step + 1) / STEPS.length) * 100;
 
+  const [companyTypes, setCompanyTypes] = useState<string[]>(['Enterprise','Startup','University','Government']);
+
+  // load company types for dropdown
+  useEffect(() => {
+    api<{ id: string; name: string }[]>('/company/types')
+      .then(list => {
+        if (Array.isArray(list) && list.length) {
+          setCompanyTypes(list.map(t => t.name));
+        }
+      })
+      .catch(() => { /* ignore */ });
+  }, []);
+
   /* success screen */
   if (success) {
     return (
@@ -276,7 +289,7 @@ export default function RegisterPage() {
 
           {/* step content */}
           <div className="reg-form-body">
-            {step === 0 && <Step0 form={form} set={set} errs={errs} showPw={showPw} setShowPw={setShowPw} strength={strength} />}
+            {step === 0 && <Step0 form={form} set={set} errs={errs} showPw={showPw} setShowPw={setShowPw} strength={strength} companyTypes={companyTypes} />}
             {step === 1 && <Step1 form={form} set={set} errs={errs} />}
             {step === 2 && <Step2 form={form} setDoc={setDoc} readFile={readFile} errs={errs} />}
             {step === 3 && <Step3 form={form} setAck={setAck} errs={errs} />}
@@ -315,13 +328,14 @@ export default function RegisterPage() {
 /* ================================================================
    STEP 0 — Basic Details
 ================================================================ */
-function Step0({ form, set, errs, showPw, setShowPw, strength }: {
+function Step0({ form, set, errs, showPw, setShowPw, strength, companyTypes }: {
   form: FormState;
   set: (k: keyof FormState, v: string) => void;
   errs: FieldErrors;
   showPw: boolean;
   setShowPw: (v: boolean) => void;
   strength: ReturnType<typeof pwStrength>;
+  companyTypes: string[];
 }) {
   const slug = (v: string) =>
     v.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
@@ -342,7 +356,7 @@ function Step0({ form, set, errs, showPw, setShowPw, strength }: {
       <FieldWrap label="Company Type">
         <select className="reg-input" value={form.companyType}
           onChange={e => set('companyType', e.target.value)}>
-          {['Enterprise', 'Startup', 'University', 'Government'].map(t => (
+          {companyTypes.map(t => (
             <option key={t}>{t}</option>
           ))}
         </select>

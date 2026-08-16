@@ -255,15 +255,15 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
   return (
     <DashboardLayout domain={params.domain}>
       <SAPage>
-        <SAPageHeader
+          <SAPageHeader
           icon={<Building2 size={18} />}
           iconColor="blue"
           title="Companies"
           subtitle="Review onboarding requests, verify KYC documents, and manage company access."
         >
-          <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>
-            {total} total companies
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>{total} total companies</span>
+          </div>
         </SAPageHeader>
 
         {error && <SAAlert type="error">{error}</SAAlert>}
@@ -298,6 +298,7 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
                       <th>Employees</th>
                       <th>Interns</th>
                       <th>Registered</th>
+                      <th>Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -311,10 +312,9 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
                       <tr
                         key={co.id}
                         className={selected === co.domain ? 'selected' : ''}
-                        onClick={() => setSelected(co.domain)}
                         style={{ cursor: 'pointer' }}
                       >
-                        <td>
+                        <td onClick={() => setSelected(co.domain)}>
                           <strong>{co.name}</strong>
                           <div className="muted">{co.domain}</div>
                         </td>
@@ -325,6 +325,30 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
                           <span className="muted">
                             {new Date(co.registrationDate).toLocaleDateString()}
                           </span>
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {co.status === 'ACTIVE' ? (
+                            <button className="sa-btn slate sm" onClick={async (e) => { e.stopPropagation(); try { await api.patch(`/company/${co.domain}/status`, { status: 'SUSPENDED' }); setMsg('Company suspended'); const list = await api.get<CompanyRow[]>('/platform/companies'); setCompanies(list ?? []); } catch (err:any) { setMsg(err?.message || 'Failed'); } }}>
+                              Deactivate
+                            </button>
+                          ) : (
+                            <button className="sa-btn emerald sm" onClick={async (e) => { e.stopPropagation(); try { await api.patch(`/company/${co.domain}/status`, { status: 'ACTIVE' }); setMsg('Company activated'); const list = await api.get<CompanyRow[]>('/platform/companies'); setCompanies(list ?? []); } catch (err:any) { setMsg(err?.message || 'Failed'); } }}>
+                              Activate
+                            </button>
+                          )}
+
+                          <button style={{ marginLeft: 8 }} className="sa-btn red sm" onClick={async (e) => {
+                            e.stopPropagation();
+                            if (!confirm(`Delete company "${co.name}" and all tenant data? This cannot be undone.`)) return;
+                            try {
+                              await api.delete(`/company/${co.id}`);
+                              setMsg('Company deleted');
+                              const list = await api.get<CompanyRow[]>('/platform/companies');
+                              setCompanies(list ?? []);
+                            } catch (err:any) { setMsg(err?.message || 'Delete failed'); }
+                          }}>
+                            Delete
+                          </button>
                         </td>
                       </tr>
                     ))}
