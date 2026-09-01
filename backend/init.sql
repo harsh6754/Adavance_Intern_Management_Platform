@@ -24,6 +24,55 @@ CREATE TABLE IF NOT EXISTS companies (
 CREATE INDEX IF NOT EXISTS idx_companies_domain ON companies(domain);
 CREATE INDEX IF NOT EXISTS idx_companies_code ON companies(company_code);
 
+-- Company registration location lookups
+CREATE TABLE IF NOT EXISTS countries (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(100) NOT NULL UNIQUE,
+    code VARCHAR(3) NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+ALTER TABLE countries ADD COLUMN IF NOT EXISTS code VARCHAR(3);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_countries_code ON countries(code) WHERE code IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS states (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    country_id UUID NOT NULL REFERENCES countries(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(country_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS cities (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    state_id UUID NOT NULL REFERENCES states(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(state_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS postal_codes (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    city_id UUID NOT NULL REFERENCES cities(id) ON DELETE CASCADE,
+    code VARCHAR(20) NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(city_id, code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_states_country_id ON states(country_id);
+CREATE INDEX IF NOT EXISTS idx_cities_state_id ON cities(state_id);
+CREATE INDEX IF NOT EXISTS idx_postal_codes_city_id ON postal_codes(city_id);
+
+INSERT INTO countries (name, code) VALUES ('India', 'IN') ON CONFLICT (name) DO NOTHING;
+INSERT INTO states (country_id, name)
+SELECT id, 'Haryana' FROM countries WHERE name = 'India'
+ON CONFLICT (country_id, name) DO NOTHING;
+INSERT INTO cities (state_id, name)
+SELECT id, 'Gurugram' FROM states WHERE name = 'Haryana'
+ON CONFLICT (state_id, name) DO NOTHING;
+INSERT INTO postal_codes (city_id, code)
+SELECT id, '122001' FROM cities WHERE name = 'Gurugram'
+ON CONFLICT (city_id, code) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS company_documents (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     company_id UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,

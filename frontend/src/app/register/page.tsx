@@ -52,6 +52,8 @@ type FormState  = typeof INIT;
 type DocKey     = keyof FormState['documents'];
 type AckKey     = keyof FormState['acknowledgements'];
 type FieldErrors = Partial<Record<string, string>>;
+type LocationOption = { id: string; name: string };
+type PostalOption = { id: string; code: string };
 
 /* ================================================================
    VALIDATION
@@ -145,6 +147,13 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [showPw, setShowPw]   = useState(false);
   const [success, setSuccess] = useState(false);
+  const [countries, setCountries] = useState<LocationOption[]>([]);
+  const [states, setStates] = useState<LocationOption[]>([]);
+  const [cities, setCities] = useState<LocationOption[]>([]);
+  const [postalCodes, setPostalCodes] = useState<PostalOption[]>([]);
+  const [countryId, setCountryId] = useState('');
+  const [stateId, setStateId] = useState('');
+  const [cityId, setCityId] = useState('');
 
   const set = useCallback((k: keyof FormState, v: string) =>
     setForm(f => ({ ...f, [k]: v })), []);
@@ -227,6 +236,46 @@ export default function RegisterPage() {
       .catch(() => { /* ignore */ });
   }, []);
 
+  useEffect(() => {
+    api<LocationOption[]>('/company/locations/countries')
+      .then(list => {
+        setCountries(list ?? []);
+        const india = (list ?? []).find(country => country.name === form.country);
+        if (india) setCountryId(india.id);
+      })
+      .catch(() => { /* location data is optional until configured */ });
+  }, []);
+
+  useEffect(() => {
+    setStates([]);
+    setCities([]);
+    setPostalCodes([]);
+    setStateId('');
+    setCityId('');
+    if (!countryId) return;
+    api<LocationOption[]>(`/company/locations/states/${countryId}`)
+      .then(setStates)
+      .catch(() => setStates([]));
+  }, [countryId]);
+
+  useEffect(() => {
+    setCities([]);
+    setPostalCodes([]);
+    setCityId('');
+    if (!stateId) return;
+    api<LocationOption[]>(`/company/locations/cities/${stateId}`)
+      .then(setCities)
+      .catch(() => setCities([]));
+  }, [stateId]);
+
+  useEffect(() => {
+    setPostalCodes([]);
+    if (!cityId) return;
+    api<PostalOption[]>(`/company/locations/postal-codes/${cityId}`)
+      .then(setPostalCodes)
+      .catch(() => setPostalCodes([]));
+  }, [cityId]);
+
   /* success screen */
   if (success) {
     return (
@@ -290,7 +339,10 @@ export default function RegisterPage() {
           {/* step content */}
           <div className="reg-form-body">
             {step === 0 && <Step0 form={form} set={set} errs={errs} showPw={showPw} setShowPw={setShowPw} strength={strength} companyTypes={companyTypes} />}
-            {step === 1 && <Step1 form={form} set={set} errs={errs} />}
+            {step === 1 && <Step1 form={form} set={set} errs={errs}
+              countries={countries} states={states} cities={cities} postalCodes={postalCodes}
+              countryId={countryId} stateId={stateId} cityId={cityId}
+              setCountryId={setCountryId} setStateId={setStateId} setCityId={setCityId} />}
             {step === 2 && <Step2 form={form} setDoc={setDoc} readFile={readFile} errs={errs} />}
             {step === 3 && <Step3 form={form} setAck={setAck} errs={errs} />}
             {step === 4 && <Step4 form={form} set={set} errs={errs} />}
@@ -424,8 +476,12 @@ function Step0({ form, set, errs, showPw, setShowPw, strength, companyTypes }: {
 /* ================================================================
    STEP 1 — Company Details
 ================================================================ */
-function Step1({ form, set, errs }: {
+function Step1({ form, set, errs, countries, states, cities, postalCodes,
+  countryId, stateId, cityId, setCountryId, setStateId, setCityId }: {
   form: FormState; set: (k: keyof FormState, v: string) => void; errs: FieldErrors;
+  countries: LocationOption[]; states: LocationOption[]; cities: LocationOption[]; postalCodes: PostalOption[];
+  countryId: string; stateId: string; cityId: string;
+  setCountryId: (value: string) => void; setStateId: (value: string) => void; setCityId: (value: string) => void;
 }) {
   return (
     <div className="reg-grid">
@@ -462,24 +518,47 @@ function Step1({ form, set, errs }: {
           onChange={e => set('address', e.target.value)} />
       </FieldWrap>
 
-      <FieldWrap label="City" required error={errs.city}>
-        <input className="reg-input" value={form.city} placeholder="Gurugram"
-          onChange={e => set('city', e.target.value)} />
+      <FieldWrap label="Country" required error={errs.country}>
+        <select className="reg-input" value={countryId} onChange={e => {
+          const option = countries.find(item => item.id === e.target.value);
+          setCountryId(e.target.value);
+          set('country', option?.name || '');
+          set('state', ''); set('city', ''); set('postalCode', '');
+        }}>
+          <option value="">Select country</option>
+          {countries.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+        </select>
       </FieldWrap>
 
       <FieldWrap label="State" required error={errs.state}>
-        <input className="reg-input" value={form.state} placeholder="Haryana"
-          onChange={e => set('state', e.target.value)} />
+        <select className="reg-input" value={stateId} disabled={!countryId} onChange={e => {
+          const option = states.find(item => item.id === e.target.value);
+          setStateId(e.target.value);
+          set('state', option?.name || '');
+          set('city', ''); set('postalCode', '');
+        }}>
+          <option value="">Select state</option>
+          {states.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+        </select>
       </FieldWrap>
 
-      <FieldWrap label="Country" required error={errs.country}>
-        <input className="reg-input" value={form.country} placeholder="India"
-          onChange={e => set('country', e.target.value)} />
+      <FieldWrap label="City" required error={errs.city}>
+        <select className="reg-input" value={cityId} disabled={!stateId} onChange={e => {
+          const option = cities.find(item => item.id === e.target.value);
+          setCityId(e.target.value);
+          set('city', option?.name || '');
+          set('postalCode', '');
+        }}>
+          <option value="">Select city</option>
+          {cities.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+        </select>
       </FieldWrap>
 
       <FieldWrap label="Postal Code">
-        <input className="reg-input" value={form.postalCode} placeholder="122001"
-          onChange={e => set('postalCode', e.target.value)} />
+        <select className="reg-input" value={form.postalCode} disabled={!cityId} onChange={e => set('postalCode', e.target.value)}>
+          <option value="">Select postal code</option>
+          {postalCodes.map(option => <option key={option.id} value={option.code}>{option.code}</option>)}
+        </select>
       </FieldWrap>
     </div>
   );

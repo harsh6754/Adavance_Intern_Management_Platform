@@ -20,8 +20,83 @@ import {
 import { authenticate } from '../middleware/auth';
 import { requireMinRole, requirePlatformAdmin } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
+import {
+  sendCompanyRegistrationNotification,
+  sendCompanyApprovalNotification,
+  sendCompanyRejectionNotification,
+  sendDocumentApprovalEmail,
+  sendDocumentRejectionEmail,
+  sendCompanyActivationEmail,
+  sendCompanyDeactivationEmail,
+  sendCompanyDeletedEmail,
+} from '../utils/email';
 
 const router = Router();
+
+async function ensureLocationTables() {
+  await query(`
+    CREATE TABLE IF NOT EXISTS countries (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), name VARCHAR(100) NOT NULL UNIQUE, code VARCHAR(3)
+    );
+    ALTER TABLE countries ADD COLUMN IF NOT EXISTS code VARCHAR(3);
+    CREATE TABLE IF NOT EXISTS states (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), country_id UUID NOT NULL REFERENCES countries(id) ON DELETE CASCADE,
+      name VARCHAR(100) NOT NULL, UNIQUE(country_id, name)
+    );
+    CREATE TABLE IF NOT EXISTS cities (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), state_id UUID NOT NULL REFERENCES states(id) ON DELETE CASCADE,
+      name VARCHAR(100) NOT NULL, UNIQUE(state_id, name)
+    );
+    CREATE TABLE IF NOT EXISTS postal_codes (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), city_id UUID NOT NULL REFERENCES cities(id) ON DELETE CASCADE,
+      code VARCHAR(20) NOT NULL, UNIQUE(city_id, code)
+    );
+    INSERT INTO countries (name, code) VALUES ('India', 'IN') ON CONFLICT (name) DO NOTHING;
+    INSERT INTO states (country_id, name) SELECT id, 'Haryana' FROM countries WHERE name = 'India' ON CONFLICT (country_id, name) DO NOTHING;
+    INSERT INTO cities (state_id, name) SELECT id, 'Gurugram' FROM states WHERE name = 'Haryana' ON CONFLICT (state_id, name) DO NOTHING;
+    INSERT INTO postal_codes (city_id, code) SELECT id, '122001' FROM cities WHERE name = 'Gurugram' ON CONFLICT (city_id, code) DO NOTHING;
+  `);
+}
+
+router.get('/locations/countries', async (_req, res) => {
+  try {
+    await ensureLocationTables();
+    res.json(await query('SELECT id, name, code FROM countries ORDER BY name'));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load countries' });
+  }
+});
+
+router.get('/locations/states/:countryId', async (req, res) => {
+  try {
+    await ensureLocationTables();
+    res.json(await query('SELECT id, name FROM states WHERE country_id = $1 ORDER BY name', [req.params.countryId]));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load states' });
+  }
+});
+
+router.get('/locations/cities/:stateId', async (req, res) => {
+  try {
+    await ensureLocationTables();
+    res.json(await query('SELECT id, name FROM cities WHERE state_id = $1 ORDER BY name', [req.params.stateId]));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load cities' });
+  }
+});
+
+router.get('/locations/postal-codes/:cityId', async (req, res) => {
+  try {
+    await ensureLocationTables();
+    res.json(await query('SELECT id, code FROM postal_codes WHERE city_id = $1 ORDER BY code', [req.params.cityId]));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load postal codes' });
+  }
+});
 
 const registerSchema = Joi.object({
   name: Joi.string().min(2).max(255).required(),
@@ -297,6 +372,21 @@ router.post('/register', async (req: Request, res: Response) => {
 
       return { company: newCompany, adminUser };
     });
+
+    // Send email notification to admin about new registration
+    try {
+      await sendCompanyRegistrationNotification({
+        companyName: value.name,
+        companyEmail: value.email,
+        adminName: value.adminFirstName + ' ' + value.adminLastName,
+        companyCode: companyCode,
+        domain: domain,
+        companyType: value.companyType || 'Enterprise',
+      });
+    } catch (emailError) {
+      console.error('Failed to send admin notification email:', emailError);
+      // Don't fail the registration if email fails
+    }
 
     res.status(202).json({
       message: 'Company registration submitted successfully. Your request is pending platform admin approval. Once approved, you will be able to sign in and complete setup.',
@@ -619,11 +709,16 @@ router.get('/:domain/documents', authenticate, async (req: Request, res: Respons
 router.post('/:id/activate', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const companyId = req.params.id;
+    let companyData: any = null;
+
     const result = await withTransaction(async (client) => {
-      const company = (await client.query('SELECT id, name, domain, company_code, schema_name, status FROM companies WHERE id = $1', [companyId])).rows[0];
+      const company = (await client.query('SELECT id, name, domain, company_code, schema_name, status, email FROM companies WHERE id = $1', [companyId])).rows[0];
       if (!company) {
         return { notFound: true } as any;
       }
+
+      // Store company data for email sending
+      companyData = company;
 
       // ensure tenant schema exists and permissions
       await client.query('SELECT create_tenant_schema($1, $2)', [company.schema_name, company.company_code]);
@@ -638,7 +733,41 @@ router.post('/:id/activate', authenticate, requirePlatformAdmin, async (req: Req
       return;
     }
 
-    res.json({ message: 'Company activated', company: (result as any).company });
+    const company = (result as any).company;
+
+    // Send activation email using the company data fetched before transaction
+    if (companyData && companyData.email) {
+      try {
+        const baseUrl = process.env.ADMIN_PORTAL_URL || 'http://localhost:3000';
+        const portalUrl = buildPortalUrl(baseUrl, companyData.domain);
+        
+        console.log(`\n========== ACTIVATION EMAIL ==========`);
+        console.log(`To: ${companyData.email}`);
+        console.log(`Company: ${companyData.name}`);
+        console.log(`Domain: ${companyData.domain}`);
+        console.log(`Base URL: ${baseUrl}`);
+        console.log(`Portal URL: ${portalUrl}`);
+        console.log(`Email Service: ${process.env.EMAIL_SERVICE || 'gmail'}`);
+        console.log(`Email User: ${process.env.EMAIL_USER}`);
+        console.log('Attempting to send email...\n');
+        
+        await sendCompanyActivationEmail(companyData.email, companyData.name, portalUrl);
+        console.log(`✅ Activation email sent successfully to ${companyData.email}\n`);
+      } catch (emailError: any) {
+        console.error(`\n❌ ERROR SENDING ACTIVATION EMAIL`);
+        console.error(`Email: ${companyData.email}`);
+        console.error(`Error Message:`, emailError?.message);
+        console.error(`Error Details:`, emailError);
+        console.error(`Full Stack:`, emailError?.stack);
+        console.error('');
+        // Don't fail the request if email fails
+      }
+    } else {
+      console.warn(`⚠️  Company email not available`);
+      console.warn(`Company Data:`, companyData);
+    }
+
+    res.json({ message: 'Company activated', company });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to activate company' });
@@ -648,11 +777,17 @@ router.post('/:id/activate', authenticate, requirePlatformAdmin, async (req: Req
 router.post('/:id/deactivate', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const companyId = req.params.id;
+    const reason = String(req.body?.reason || '').trim();
+    let companyData: any = null;
+
     const result = await withTransaction(async (client) => {
-      const company = (await client.query('SELECT id, name, domain, company_code, schema_name, status FROM companies WHERE id = $1', [companyId])).rows[0];
+      const company = (await client.query('SELECT id, name, domain, company_code, schema_name, status, email FROM companies WHERE id = $1', [companyId])).rows[0];
       if (!company) {
         return { notFound: true } as any;
       }
+
+      // Store company data for email sending
+      companyData = company;
 
       // mark tenant users inactive to prevent sign-in
       try {
@@ -670,7 +805,34 @@ router.post('/:id/deactivate', authenticate, requirePlatformAdmin, async (req: R
       return;
     }
 
-    res.json({ message: 'Company deactivated', company: (result as any).company });
+    const company = (result as any).company;
+
+    // Send deactivation email using company data fetched before transaction
+    if (companyData && companyData.email) {
+      try {
+        console.log(`\n========== DEACTIVATION EMAIL ==========`);
+        console.log(`To: ${companyData.email}`);
+        console.log(`Company: ${companyData.name}`);
+        console.log(`Reason: ${reason || 'None provided'}`);
+        console.log('Attempting to send email...\n');
+        
+        await sendCompanyDeactivationEmail(companyData.email, companyData.name, reason || undefined);
+        console.log(`✅ Deactivation email sent successfully to ${companyData.email}\n`);
+      } catch (emailError: any) {
+        console.error(`\n❌ ERROR SENDING DEACTIVATION EMAIL`);
+        console.error(`Email: ${companyData.email}`);
+        console.error(`Error Message:`, emailError?.message);
+        console.error(`Error Details:`, emailError);
+        console.error(`Full Stack:`, emailError?.stack);
+        console.error('');
+        // Don't fail the request if email fails
+      }
+    } else {
+      console.warn(`⚠️  Company email not available for deactivation`);
+      console.warn(`Company Data:`, companyData);
+    }
+
+    res.json({ message: 'Company deactivated', company });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to deactivate company' });
@@ -680,12 +842,17 @@ router.post('/:id/deactivate', authenticate, requirePlatformAdmin, async (req: R
 router.delete('/:id', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const companyId = req.params.id;
+    const reason = String(req.body?.reason || '').trim();
+
+    let companyData: any = null;
+
     await withTransaction(async (client) => {
-      const companyRow = (await client.query('SELECT id, name, domain, company_code, schema_name FROM companies WHERE id = $1', [companyId])).rows[0];
+      const companyRow = (await client.query('SELECT id, name, domain, company_code, schema_name, email FROM companies WHERE id = $1', [companyId])).rows[0];
       if (!companyRow) {
         throw Object.assign(new Error('Company not found'), { code: 'NOT_FOUND' });
       }
 
+      companyData = companyRow;
       const schemaName = companyRow.schema_name;
 
       // drop tenant schema and all its objects
@@ -698,6 +865,31 @@ router.delete('/:id', authenticate, requirePlatformAdmin, async (req: Request, r
       // remove company record (will cascade to company_documents etc.)
       await client.query('DELETE FROM companies WHERE id = $1', [companyId]);
     });
+
+    // Send deletion email after successful deletion
+    if (companyData && companyData.email) {
+      try {
+        console.log(`\n========== DELETION EMAIL ==========`);
+        console.log(`To: ${companyData.email}`);
+        console.log(`Company: ${companyData.name}`);
+        console.log(`Reason: ${reason || 'None provided'}`);
+        console.log('Attempting to send email...\n');
+        
+        await sendCompanyDeletedEmail(companyData.email, companyData.name, reason || undefined);
+        console.log(`✅ Deletion email sent successfully to ${companyData.email}\n`);
+      } catch (emailError: any) {
+        console.error(`\n❌ ERROR SENDING DELETION EMAIL`);
+        console.error(`Email: ${companyData.email}`);
+        console.error(`Error Message:`, emailError?.message);
+        console.error(`Error Details:`, emailError);
+        console.error(`Full Stack:`, emailError?.stack);
+        console.error('');
+        // Don't fail the request if email fails
+      }
+    } else {
+      console.warn(`⚠️  Company email not available for deletion`);
+      console.warn(`Company Data:`, companyData);
+    }
 
     res.json({ message: 'Company and all tenant data deleted' });
   } catch (err: any) {
@@ -1231,7 +1423,7 @@ router.post('/:domain/documents', authenticate, async (req: Request, res: Respon
 router.patch('/:domain/documents/:documentId/status', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const company = await queryOne(
-      'SELECT id, domain, status FROM companies WHERE domain = $1',
+      'SELECT id, domain, status, email, name FROM companies WHERE domain = $1',
       [req.params.domain.toLowerCase()]
     );
 
@@ -1281,6 +1473,23 @@ router.patch('/:domain/documents/:documentId/status', authenticate, requirePlatf
          AND version_number = $5`,
       [status, reviewNotes || null, req.user!.userId, document.id, Number(document.current_version || 0)]
     );
+
+    // Send email notifications based on document status
+    try {
+      if (status === 'VERIFIED') {
+        await sendDocumentApprovalEmail(company.email, company.name, document.document_name);
+      } else if (status === 'REJECTED' || status === 'REUPLOAD_REQUESTED') {
+        await sendDocumentRejectionEmail(
+          company.email,
+          company.name,
+          document.document_name,
+          reviewNotes || undefined
+        );
+      }
+    } catch (emailError) {
+      console.error('Error sending document status email:', emailError);
+      // Don't fail the request if email fails
+    }
 
     res.json({ message: 'Document review updated', document: { id: document.id, status } });
   } catch (err) {
