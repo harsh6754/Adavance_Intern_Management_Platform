@@ -4,6 +4,7 @@ import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { API_BASE } from '@/lib/api';
+import { CalendarClock, CheckCircle2, ClipboardList, Plus, Users } from 'lucide-react';
 
 interface Task {
   id: string;
@@ -452,12 +453,21 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
 
   return (
     <DashboardLayout domain={params.domain}>
-      <h2 className="text-2xl font-bold mb-6">Tasks</h2>
+      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div><p className="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-600">Work coordination</p><h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Tasks</h2><p className="mt-2 text-sm text-slate-500">Plan assignments, share resources, and track progress from one focused workspace.</p></div>
+        <div className="flex items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm font-semibold text-cyan-800"><ClipboardList className="h-5 w-5" />{tasks.length} total tasks</div>
+      </div>
+
+      <div className="mb-6 grid gap-3 sm:grid-cols-3">
+        <div className="card flex items-center gap-4 border-l-4 border-l-cyan-500 p-4"><div className="rounded-xl bg-cyan-50 p-3 text-cyan-600"><ClipboardList className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">All tasks</p><p className="text-2xl font-bold text-slate-900">{tasks.length}</p></div></div>
+        <div className="card flex items-center gap-4 border-l-4 border-l-emerald-500 p-4"><div className="rounded-xl bg-emerald-50 p-3 text-emerald-600"><CheckCircle2 className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Completed</p><p className="text-2xl font-bold text-slate-900">{tasks.filter((task) => task.status === 'COMPLETED').length}</p></div></div>
+        <div className="card flex items-center gap-4 border-l-4 border-l-violet-500 p-4"><div className="rounded-xl bg-violet-50 p-3 text-violet-600"><Users className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Assignments</p><p className="text-2xl font-bold text-slate-900">{tasks.reduce((total, task) => total + (task.assignment_count || 0), 0)}</p></div></div>
+      </div>
       {canAssignTasks && (
-        <form onSubmit={handleCreateTask} className="card mb-6 space-y-4">
+        <form onSubmit={handleCreateTask} className="card mb-6 space-y-5 border-t-4 border-t-cyan-500">
           <div className="flex items-center justify-between">
-            <h3 className="text-lg font-semibold">Create New Task</h3>
-            <span className="text-sm text-gray-500">Assign with instructions and shared resources</span>
+            <div className="flex items-center gap-3"><div className="rounded-xl bg-cyan-50 p-2.5 text-cyan-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create new task</h3><p className="text-sm text-slate-500">Assign work with instructions and shared resources.</p></div></div>
+            <CalendarClock className="hidden h-5 w-5 text-slate-400 sm:block" />
           </div>
 
           {formError && <p className="text-sm text-red-600">{formError}</p>}
@@ -466,11 +476,11 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <label className="block text-sm font-medium mb-1">Title</label>
-              <input value={title} onChange={(e) => setTitle(e.target.value)} className="w-full border rounded px-3 py-2" placeholder="Task title" required />
+                <input value={title} onChange={(e) => setTitle(e.target.value)} className="input-field" placeholder="Task title" required />
             </div>
             <div>
               <label className="block text-sm font-medium mb-1">Priority</label>
-              <select value={priority} onChange={(e) => setPriority(e.target.value)} className="w-full border rounded px-3 py-2">
+                <select value={priority} onChange={(e) => setPriority(e.target.value)} className="input-field">
                 <option value="LOW">Low</option>
                 <option value="MEDIUM">Medium</option>
                 <option value="HIGH">High</option>
@@ -482,11 +492,11 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <label className="block text-sm font-medium mb-1">Start date</label>
-              <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full border rounded px-3 py-2" />
+                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="input-field" />
             </div>
             <div>
               <label className="block text-sm font-medium mb-1">Due date</label>
-              <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="w-full border rounded px-3 py-2" />
+                <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="input-field" />
             </div>
           </div>
 
@@ -497,7 +507,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                 multiple
                 value={selectedInternIds}
                 onChange={(e) => setSelectedInternIds(Array.from(e.target.selectedOptions, (option) => option.value))}
-                className="w-full border rounded px-3 py-2 min-h-[120px]"
+                className="input-field min-h-[120px]"
               >
                 {internOptions.map((intern) => (
                   <option key={intern.user_id} value={intern.user_id}>
@@ -510,7 +520,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
 
             <div>
               <label className="block text-sm font-medium mb-1">Intern Group (optional)</label>
-              <select value={selectedTeamId} onChange={(e) => setSelectedTeamId(e.target.value)} className="w-full border rounded px-3 py-2">
+              <select value={selectedTeamId} onChange={(e) => setSelectedTeamId(e.target.value)} className="input-field">
                 <option value="">No group selected</option>
                 {teamOptions.map((team) => (
                   <option key={team.id} value={team.id}>{team.name}</option>
@@ -522,17 +532,17 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
 
           <div>
             <label className="block text-sm font-medium mb-1">Description</label>
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)} className="w-full border rounded px-3 py-2" rows={3} placeholder="Describe the task" />
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} className="input-field" rows={3} placeholder="Describe the task" />
           </div>
 
           <div>
             <label className="block text-sm font-medium mb-1">Instructions</label>
-            <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} className="w-full border rounded px-3 py-2" rows={3} placeholder="Helpful guidance, steps, or expectations" />
+            <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} className="input-field" rows={3} placeholder="Helpful guidance, steps, or expectations" />
           </div>
 
           <div>
             <label className="block text-sm font-medium mb-1">Attachments (optional)</label>
-            <input type="file" multiple onChange={handleFileSelection} className="w-full border rounded px-3 py-2" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
+            <input type="file" multiple onChange={handleFileSelection} className="input-field" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
             {selectedAttachments.length > 0 && (
               <div className="mt-3 space-y-2">
                 {selectedAttachments.map((attachment, index) => (
@@ -553,11 +563,11 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
 
       <div className="space-y-4">
         {tasks.map((task) => (
-          <div key={task.id} className="card space-y-3">
+          <div key={task.id} className="card space-y-4 border-l-4 border-l-cyan-500">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="font-semibold">{task.title}</h3>
-                <p className="text-sm text-gray-600 mt-1">{task.description}</p>
+                <h3 className="text-lg font-bold text-slate-900">{task.title}</h3>
+                <p className="mt-1 text-sm text-slate-600">{task.description}</p>
                 {task.instructions && <p className="text-sm text-gray-700 mt-2">Instructions: {task.instructions}</p>}
                 {!isIntern && task.assignee_name && (
                   <p className="text-xs text-gray-400 mt-1">Assigned to: {task.assignee_name}</p>
@@ -574,14 +584,14 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500">
+            <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3 text-xs text-gray-500">
               {typeof task.assignment_count === 'number' && <span>{task.assignment_count} assignees</span>}
               {typeof task.completed_count === 'number' && <span>{task.completed_count} completed</span>}
               {typeof task.progress === 'number' && <span>{task.progress}% complete</span>}
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => toggleTaskDetails(task.id)} className="text-sm text-blue-600 underline">
+              <button type="button" onClick={() => toggleTaskDetails(task.id)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">
                 {expandedTaskId === task.id ? 'Hide details' : 'View details'}
               </button>
             </div>

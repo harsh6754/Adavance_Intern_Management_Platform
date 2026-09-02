@@ -5,7 +5,18 @@ import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { hasMinRole, hasPermission } from '@/lib/permissions';
 
-const PERMISSIONS = ['MANAGE_USERS', 'MANAGE_DEPARTMENTS', 'MANAGE_TEAMS', 'MANAGE_INTERNS', 'MANAGE_TASKS', 'ISSUE_CERTIFICATES', 'APPROVE_ATTENDANCE', 'VIEW_REPORTS', 'CONDUCT_ONLINE_SESSION', 'CREATE_ONLINE_SESSION', 'SCHEDULE_ONLINE_SESSION', 'VIEW_ONLINE_SESSION', 'EDIT_ONLINE_SESSION', 'CANCEL_ONLINE_SESSION', 'START_ONLINE_SESSION', 'JOIN_ONLINE_SESSION', 'MANAGE_ONLINE_SESSION_PARTICIPANTS', 'MANAGE_ACCOUNT_STATUS'] as const;
+const PERMISSION_GROUPS = [
+  { title: 'Dashboard', items: [{ label: 'View dashboard', value: 'VIEW_DASHBOARD' }] },
+  { title: 'Employee Management', items: [{ label: 'View employees', value: 'VIEW_EMPLOYEES' }, { label: 'Create employee', value: 'CREATE_EMPLOYEE' }, { label: 'Edit employee', value: 'EDIT_EMPLOYEE' }, { label: 'Delete employee', value: 'DELETE_EMPLOYEE' }] },
+  { title: 'Intern Management', items: [{ label: 'View interns', value: 'VIEW_INTERNS' }, { label: 'Create intern', value: 'CREATE_INTERN' }, { label: 'Edit intern', value: 'EDIT_INTERN' }, { label: 'Delete intern', value: 'DELETE_INTERN' }] },
+  { title: 'Task Management', items: [{ label: 'View tasks', value: 'VIEW_TASKS' }, { label: 'Create tasks', value: 'CREATE_TASK' }, { label: 'Assign tasks', value: 'ASSIGN_TASK' }, { label: 'Update tasks', value: 'UPDATE_TASK' }, { label: 'Delete tasks', value: 'DELETE_TASK' }] },
+  { title: 'Leave Management', items: [{ label: 'Apply leave', value: 'APPLY_LEAVE' }, { label: 'View leave', value: 'VIEW_LEAVE' }, { label: 'Approve leave', value: 'APPROVE_LEAVE' }] },
+  { title: 'Attendance', items: [{ label: 'View attendance', value: 'VIEW_ATTENDANCE' }, { label: 'Manage attendance', value: 'MANAGE_ATTENDANCE' }] },
+  { title: 'People & Organization', items: [{ label: 'Manage departments', value: 'MANAGE_DEPARTMENTS' }, { label: 'Manage teams', value: 'MANAGE_TEAMS' }, { label: 'Manage account status', value: 'MANAGE_ACCOUNT_STATUS' }] },
+  { title: 'Work Management', items: [{ label: 'View reports', value: 'VIEW_REPORTS' }, { label: 'Issue certificates', value: 'ISSUE_CERTIFICATES' }, { label: 'Manage employees (legacy)', value: 'MANAGE_USERS' }, { label: 'Manage interns (legacy)', value: 'MANAGE_INTERNS' }, { label: 'Manage tasks (legacy)', value: 'MANAGE_TASKS' }, { label: 'Approve attendance (legacy)', value: 'APPROVE_ATTENDANCE' }] },
+  { title: 'Online Sessions', items: [{ label: 'Create sessions', value: 'CREATE_ONLINE_SESSION' }, { label: 'Schedule sessions', value: 'SCHEDULE_ONLINE_SESSION' }, { label: 'View sessions', value: 'VIEW_ONLINE_SESSION' }, { label: 'Edit or cancel sessions', value: 'EDIT_ONLINE_SESSION' }, { label: 'Start or join sessions', value: 'START_ONLINE_SESSION' }, { label: 'Manage participants', value: 'MANAGE_ONLINE_SESSION_PARTICIPANTS' }] },
+] as const;
+const PERMISSIONS = PERMISSION_GROUPS.flatMap((group) => group.items.map((item) => item.value));
 type Permission = (typeof PERMISSIONS)[number];
 
 interface Employee {
@@ -19,25 +30,40 @@ interface Employee {
   is_active: boolean;
 }
 
+interface CompanyRole {
+  id: string;
+  name: string;
+  description?: string;
+  is_system: boolean;
+  is_global?: boolean;
+  is_default?: boolean;
+}
+
 export default function EmployeesPage({ params }: { params: { domain: string } }) {
   const apiClient = useApi();
   const { user } = useAuth();
   const normalizedRole = (user?.role || '').toUpperCase();
   const isSuperAdmin = normalizedRole === 'SUPER_ADMIN';
   const canManageAccountStatus = hasPermission(user, 'MANAGE_ACCOUNT_STATUS') || hasMinRole(normalizedRole, 'DIRECTOR');
-  const canManageUsers = isSuperAdmin || hasPermission(user, 'MANAGE_USERS') || hasMinRole(normalizedRole, 'DIRECTOR');
+  const canViewEmployees = isSuperAdmin || hasPermission(user, 'VIEW_EMPLOYEES') || hasPermission(user, 'MANAGE_USERS') || hasMinRole(normalizedRole, 'MANAGER');
+  const canCreateEmployee = isSuperAdmin || hasPermission(user, 'CREATE_EMPLOYEE') || hasPermission(user, 'MANAGE_USERS') || hasMinRole(normalizedRole, 'DIRECTOR');
+  const canManageUsers = isSuperAdmin || hasPermission(user, 'EDIT_EMPLOYEE') || hasPermission(user, 'MANAGE_USERS') || hasMinRole(normalizedRole, 'DIRECTOR');
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [roles, setRoles] = useState<CompanyRole[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [creds, setCreds] = useState<{ employeeId: string; temporaryPassword: string } | null>(null);
   const [form, setForm] = useState({ email: '', firstName: '', lastName: '', role: 'MANAGER', vpUserId: '', directorUserId: '' });
   const [roleEdits, setRoleEdits] = useState<Record<string, string>>({});
   const [permissionEdits, setPermissionEdits] = useState<Record<string, Permission[]>>({});
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [permissionEditorId, setPermissionEditorId] = useState<string | null>(null);
 
   const load = async () => {
     try {
       const users = await apiClient.get<Employee[]>(`/${params.domain}/users`);
+      const availableRoles = await apiClient.get<CompanyRole[]>(`/${params.domain}/roles`);
       setEmployees(users);
+      setRoles(availableRoles);
       setRoleEdits(Object.fromEntries(users.map((user) => [user.id, user.role])));
       setPermissionEdits(Object.fromEntries(users.map((user) => [user.id, user.permissions || []])));
     } catch {
@@ -93,6 +119,18 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
     }
   };
 
+  const permissionEditor = employees.find((employee) => employee.id === permissionEditorId) || null;
+  const togglePermissionGroup = (userId: string, permissions: readonly Permission[]) => {
+    const current = permissionEdits[userId] || [];
+    const selected = permissions.every((permission) => current.includes(permission));
+    setPermissionEdits((previous) => ({
+      ...previous,
+      [userId]: selected
+        ? current.filter((permission) => !permissions.includes(permission))
+        : [...new Set([...current, ...permissions])],
+    }));
+  };
+
   const handleAccountToggle = async (userId: string, isActive: boolean) => {
     try {
       setProcessingId(userId);
@@ -118,11 +156,25 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
     }
   };
 
+  if (!canViewEmployees) {
+    return <DashboardLayout domain={params.domain}><div className="card p-6 text-slate-600">You do not have permission to view employees.</div></DashboardLayout>;
+  }
+
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="flex justify-between items-center mb-6">
-        <h2 className="text-2xl font-bold">Employees</h2>
-        <button onClick={() => setShowForm(true)} className="btn-primary">+ Add Employee</button>
+      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <p className="text-sm font-semibold uppercase tracking-[0.18em] text-blue-600">People directory</p>
+          <h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Employees</h2>
+          <p className="mt-1 text-sm text-slate-500">Create profiles, assign reporting lines, and manage access.</p>
+        </div>
+        {canCreateEmployee && <button onClick={() => setShowForm(true)} className="btn-primary">+ Add Employee</button>}
+      </div>
+
+      <div className="mb-6 grid gap-3 sm:grid-cols-3">
+        <div className="card border-l-4 border-l-blue-500 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total employees</p><p className="mt-1 text-2xl font-bold text-slate-900">{employees.length}</p></div>
+        <div className="card border-l-4 border-l-emerald-500 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Active accounts</p><p className="mt-1 text-2xl font-bold text-slate-900">{employees.filter((employee) => employee.is_active).length}</p></div>
+        <div className="card border-l-4 border-l-amber-500 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Access profiles</p><p className="mt-1 text-2xl font-bold text-slate-900">{new Set(employees.map((employee) => employee.role)).size}</p></div>
       </div>
 
       {creds && (
@@ -136,7 +188,7 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
         <form onSubmit={handleCreate} className="card mb-6 grid md:grid-cols-2 gap-4">
           <input className="input-field" placeholder="Email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
           <select className="input-field" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-            {['VP', 'DIRECTOR', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD'].map((r) => <option key={r} value={r}>{r}</option>)}
+            {roles.map((role) => <option key={role.id} value={role.name}>{role.name}</option>)}
           </select>
           <input className="input-field" placeholder="First Name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required />
           <input className="input-field" placeholder="Last Name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required />
@@ -156,6 +208,30 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
         </form>
       )}
 
+      {permissionEditor && (
+        <div className="card mb-6 border-blue-200 bg-blue-50/40">
+          <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">Access management</p>
+              <h3 className="mt-1 text-xl font-bold text-slate-900">{permissionEditor.first_name} {permissionEditor.last_name}</h3>
+              <p className="text-sm text-slate-500">Select the features this employee can access, then save the profile.</p>
+            </div>
+            <button type="button" onClick={() => setPermissionEditorId(null)} className="btn-secondary">Close</button>
+          </div>
+          <div className="grid gap-4 lg:grid-cols-3">
+            {PERMISSION_GROUPS.map((group) => {
+              const selected = permissionEdits[permissionEditor.id] || [];
+              const groupSelected = group.items.every((item) => selected.includes(item.value));
+              return <div key={group.title} className="rounded-xl border border-slate-200 bg-white p-4">
+                <div className="mb-3 flex items-center justify-between gap-2"><h4 className="font-semibold text-slate-800">{group.title}</h4><button type="button" onClick={() => togglePermissionGroup(permissionEditor.id, group.items.map((item) => item.value))} className="text-xs font-semibold text-blue-600">{groupSelected ? 'Clear' : 'Select all'}</button></div>
+                <div className="space-y-2">{group.items.map((item) => <label key={item.value} className="flex cursor-pointer items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={selected.includes(item.value)} onChange={() => handlePermissionToggle(permissionEditor.id, item.value)} className="h-4 w-4 accent-blue-600" />{item.label}</label>)}</div>
+              </div>;
+            })}
+          </div>
+          <div className="mt-5 flex justify-end"><button type="button" onClick={async () => { await submitRoleUpdate(permissionEditor.id); setPermissionEditorId(null); }} className="btn-primary">Save access profile</button></div>
+        </div>
+      )}
+
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -164,7 +240,7 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
               <th className="pb-3 pr-4">Name</th>
               <th className="pb-3 pr-4">Email</th>
               <th className="pb-3 pr-4">Role</th>
-              {(isSuperAdmin || canManageUsers) && <th className="pb-3 pr-4">Permissions</th>}
+              {(isSuperAdmin || canManageUsers) && <th className="pb-3 pr-4">Access</th>}
               {(isSuperAdmin || canManageUsers || canManageAccountStatus) && <th className="pb-3">Actions</th>}
             </tr>
           </thead>
@@ -189,26 +265,7 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
                     e.role
                   )}
                 </td>
-                {(isSuperAdmin || canManageUsers) && (
-                  <td className="py-3 pr-4">
-                    <div className="flex flex-wrap gap-2">
-                      {PERMISSIONS.map((permission) => {
-                        const selected = (permissionEdits[e.id] || []).includes(permission);
-                        return (
-                          <label key={permission} className="flex items-center gap-2 text-xs">
-                            <input
-                              type="checkbox"
-                              checked={selected}
-                              onChange={() => handlePermissionToggle(e.id, permission)}
-                              className="accent-blue-600"
-                            />
-                            {permission}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </td>
-                )}
+                {(isSuperAdmin || canManageUsers) && <td className="py-3 pr-4"><button type="button" onClick={() => setPermissionEditorId(e.id)} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100">Manage access <span className="ml-1 text-blue-500">({(permissionEdits[e.id] || []).length})</span></button></td>}
                 {(isSuperAdmin || canManageUsers || canManageAccountStatus) && (
                   <td className="py-3">
                     <div className="flex flex-wrap gap-2">

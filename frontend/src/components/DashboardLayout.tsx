@@ -20,16 +20,18 @@ type NavItem = {
 };
 
 const tenantNavItems: NavItem[] = [
-  { href: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, minRole: 1 },
-  { href: 'interns', label: 'Interns', icon: Users, minRole: 2 },
-  { href: 'tasks', label: 'Tasks', icon: CheckSquare, minRole: 1 },
-  { href: 'attendance', label: 'Attendance', icon: Clock, minRole: 1 },
+  { href: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, minRole: 1, requiredPermission: 'VIEW_DASHBOARD' },
+  { href: 'interns', label: 'Interns', icon: Users, minRole: 2, requiredPermission: ['VIEW_INTERNS', 'MANAGE_INTERNS'] },
+  { href: 'tasks', label: 'Tasks', icon: CheckSquare, minRole: 1, requiredPermission: ['VIEW_TASKS', 'MANAGE_TASKS'] },
+  { href: 'attendance', label: 'Attendance', icon: Clock, minRole: 1, requiredPermission: ['VIEW_ATTENDANCE', 'APPROVE_ATTENDANCE'] },
   { href: 'analytics', label: 'Analytics', icon: BarChart3, minRole: 3 },
   { href: 'certificates', label: 'Certificates', icon: Award, minRole: 1 },
-  { href: 'employees', label: 'Employees', icon: Users, minRole: 3 },
+  { href: 'employees', label: 'Employees', icon: Users, minRole: 3, requiredPermission: ['VIEW_EMPLOYEES', 'MANAGE_USERS'] },
   { href: 'departments-teams', label: 'Departments & Teams', icon: Building2, minRole: 1, requiredPermission: ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'] },
+  { href: 'administration', label: 'Administration', icon: ShieldCheck, minRole: 4, requiredPermission: ['MANAGE_USERS', 'MANAGE_ACCOUNT_STATUS'] },
   { href: 'online-sessions', label: 'Online Sessions', icon: Video, minRole: 1 },
   { href: 'notifications', label: 'Notifications', icon: Bell, minRole: 1 },
+  { href: 'profile', label: 'My Profile', icon: User, minRole: 0 },
   { href: 'settings', label: 'Settings', icon: Settings, minRole: 6 },
   { href: 'super-admin', label: 'Super Admin', icon: ShieldCheck, minRole: 7 },
 ];
@@ -37,6 +39,7 @@ const tenantNavItems: NavItem[] = [
 const platformNavItems: NavItem[] = [
   { href: 'super-admin', label: 'Dashboard', icon: LayoutDashboard },
   { href: 'super-admin/companies', label: 'Companies', icon: Building2 },
+  { href: 'super-admin/roles', label: 'Administration', icon: ShieldCheck },
   { href: 'super-admin/employees', label: 'Employees', icon: Users },
   { href: 'super-admin/interns', label: 'Interns', icon: Users },
   { href: 'super-admin/analytics', label: 'Analytics', icon: BarChart3 },
@@ -117,14 +120,17 @@ export function DashboardLayout({ domain, children }: { domain: string; children
             </button>
           </div>
 
-          <nav className="flex-1 space-y-1 overflow-hidden p-3">
+          <nav className="sidebar-nav min-h-0 flex-1 space-y-1 overflow-y-auto p-3">
             {navItems
               .filter((item) => {
-                if ('minRole' in item && item.minRole && userLevel < item.minRole) return false;
+                const requiredPermissions = item.requiredPermission
+                  ? (Array.isArray(item.requiredPermission) ? item.requiredPermission : [item.requiredPermission])
+                  : [];
+                const hasRequiredPermission = requiredPermissions.length > 0 && Array.isArray(user.permissions)
+                  && user.permissions.some((permission) => requiredPermissions.includes(permission));
+                if ('minRole' in item && item.minRole && userLevel < item.minRole && !hasRequiredPermission) return false;
                 if ('requiredPermission' in item && item.requiredPermission) {
-                  const requiredPermissions = Array.isArray(item.requiredPermission) ? item.requiredPermission : [item.requiredPermission];
-                  const hasRequiredPermission = Array.isArray(user.permissions) && user.permissions.some((permission) => requiredPermissions.includes(permission));
-                  return hasRequiredPermission || userLevel >= ROLE_LEVEL.SUPER_ADMIN;
+                  return hasRequiredPermission || (!item.minRole || userLevel >= item.minRole) || userLevel >= ROLE_LEVEL.SUPER_ADMIN;
                 }
                 return true;
               })
@@ -177,9 +183,9 @@ export function DashboardLayout({ domain, children }: { domain: string; children
               <button className="rounded-full border border-slate-200 p-2 text-slate-500 hover:bg-slate-100">
                 <Bell className="h-5 w-5" />
               </button>
-              <div className="flex h-9 w-9 items-center justify-center rounded-full text-sm font-semibold text-white" style={{ backgroundColor: primaryColor }}>
+              <Link href={`/${domain}/profile`} aria-label="Open my profile" className="flex h-9 w-9 items-center justify-center rounded-full text-sm font-semibold text-white" style={{ backgroundColor: primaryColor }}>
                 {user.firstName[0]}{user.lastName[0]}
-              </div>
+              </Link>
             </div>
           </div>
         </header>

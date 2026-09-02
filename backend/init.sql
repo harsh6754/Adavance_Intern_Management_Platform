@@ -24,6 +24,22 @@ CREATE TABLE IF NOT EXISTS companies (
 CREATE INDEX IF NOT EXISTS idx_companies_domain ON companies(domain);
 CREATE INDEX IF NOT EXISTS idx_companies_code ON companies(company_code);
 
+CREATE TABLE IF NOT EXISTS platform_roles (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(50) NOT NULL UNIQUE,
+    description TEXT,
+    permissions JSONB NOT NULL DEFAULT '[]',
+    is_default BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+INSERT INTO platform_roles (name, description, is_default) VALUES
+    ('VP', 'Vice President', true), ('DIRECTOR', 'Director', false),
+    ('PRIMARY_ADMIN', 'Company administrator', false), ('MANAGER', 'Manager', false),
+    ('TEAM_LEAD', 'Team lead', false), ('INTERN', 'Intern', false)
+ON CONFLICT (name) DO NOTHING;
+
 -- Company registration location lookups
 CREATE TABLE IF NOT EXISTS countries (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -183,10 +199,7 @@ BEGIN
             password_hash VARCHAR(255) NOT NULL,
             first_name VARCHAR(100) NOT NULL,
             last_name VARCHAR(100) NOT NULL,
-            role VARCHAR(50) NOT NULL CHECK (role IN (
-                ''PLATFORM_ADMIN'', ''SUPER_ADMIN'', ''DIRECTOR'', ''PRIMARY_ADMIN'',
-                ''MANAGER'', ''TEAM_LEAD'', ''INTERN''
-            )),
+            role VARCHAR(50) NOT NULL,
             employee_id VARCHAR(50),
             intern_id VARCHAR(50),
             permissions JSONB DEFAULT '[]',
@@ -197,6 +210,23 @@ BEGIN
             created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW()
         )', p_schema_name);
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I.roles (
+            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+            name VARCHAR(50) NOT NULL UNIQUE,
+            description TEXT,
+            permissions JSONB NOT NULL DEFAULT ''[]'',
+            is_system BOOLEAN NOT NULL DEFAULT false,
+            is_global BOOLEAN NOT NULL DEFAULT false,
+            is_default BOOLEAN NOT NULL DEFAULT false,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )', p_schema_name);
+    EXECUTE format('INSERT INTO %I.roles (name, description, is_system) VALUES
+        (''VP'', ''Vice President'', true), (''DIRECTOR'', ''Director'', true),
+        (''PRIMARY_ADMIN'', ''Company administrator'', true), (''MANAGER'', ''Manager'', true),
+        (''TEAM_LEAD'', ''Team lead'', true), (''INTERN'', ''Intern'', true)
+        ON CONFLICT (name) DO NOTHING', p_schema_name);
     EXECUTE format('ALTER TABLE IF EXISTS %I.users ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT ''[]''', p_schema_name);
 
     EXECUTE format('

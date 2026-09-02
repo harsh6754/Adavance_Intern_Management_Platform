@@ -560,6 +560,12 @@ router.patch('/:domain/status', authenticate, requirePlatformAdmin, async (req: 
       if (upper === 'ACTIVE') {
         await client.query('SELECT create_tenant_schema($1, $2)', [company.schema_name, company.company_code]);
         await ensureTenantUserPermissions(company.schema_name, client);
+        try {
+          await client.query(`UPDATE "${company.schema_name}".users SET is_active = true`);
+          console.log(`[COMPANY_STATUS] Reactivated all users for company: ${company.schema_name}`);
+        } catch (e) {
+          console.warn(`[COMPANY_STATUS] Could not reactivate users for company: ${company.schema_name}`);
+        }
       }
       if (upper === 'SUSPENDED') {
         try { await client.query(`UPDATE "${company.schema_name}".users SET is_active = false`); } catch (e) { }
@@ -723,6 +729,14 @@ router.post('/:id/activate', authenticate, requirePlatformAdmin, async (req: Req
       // ensure tenant schema exists and permissions
       await client.query('SELECT create_tenant_schema($1, $2)', [company.schema_name, company.company_code]);
       await ensureTenantUserPermissions(company.schema_name, client);
+
+      // Reactivate all users when company is activated so they can login again
+      try {
+        await client.query(`UPDATE "${company.schema_name}".users SET is_active = true`);
+        console.log(`[ACTIVATION] Reactivated all users for company: ${company.name}`);
+      } catch (e) {
+        console.warn(`[ACTIVATION] Could not reactivate users - tenant schema may not exist yet`);
+      }
 
       const updated = await client.query('UPDATE companies SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *', ['ACTIVE', companyId]);
       return { company: updated.rows[0] };
@@ -1476,13 +1490,17 @@ router.patch('/:domain/documents/:documentId/status', authenticate, requirePlatf
 
     // Send email notifications based on document status
     try {
+      const companyEmail = String(company.email ?? '');
+      const companyName = String(company.name ?? 'Company');
+      const documentName = String(document.document_name ?? 'Document');
+
       if (status === 'VERIFIED') {
-        await sendDocumentApprovalEmail(company.email, company.name, document.document_name);
+        await sendDocumentApprovalEmail(companyEmail, companyName, documentName);
       } else if (status === 'REJECTED' || status === 'REUPLOAD_REQUESTED') {
         await sendDocumentRejectionEmail(
-          company.email,
-          company.name,
-          document.document_name,
+          companyEmail,
+          companyName,
+          documentName,
           reviewNotes || undefined
         );
       }

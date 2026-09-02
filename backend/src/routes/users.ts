@@ -4,13 +4,32 @@ import { query, queryOne, tenantTable } from '../db';
 import { hashPassword, generateTempPassword } from '../utils/password';
 import { buildEmployeeId } from '../utils/tenant';
 import { authenticate, resolveTenant } from '../middleware/auth';
-import { requireMinRole, requireSameTenant } from '../middleware/rbac';
+import { requireSameTenant } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
 import { saveEmployeeReportingAssignment } from '../utils/hierarchy';
 
 const router = Router({ mergeParams: true });
 
 const permissions = [
+  'VIEW_DASHBOARD',
+  'VIEW_EMPLOYEES',
+  'CREATE_EMPLOYEE',
+  'EDIT_EMPLOYEE',
+  'DELETE_EMPLOYEE',
+  'VIEW_INTERNS',
+  'CREATE_INTERN',
+  'EDIT_INTERN',
+  'DELETE_INTERN',
+  'VIEW_TASKS',
+  'CREATE_TASK',
+  'ASSIGN_TASK',
+  'UPDATE_TASK',
+  'DELETE_TASK',
+  'VIEW_ATTENDANCE',
+  'MANAGE_ATTENDANCE',
+  'APPLY_LEAVE',
+  'VIEW_LEAVE',
+  'APPROVE_LEAVE',
   'MANAGE_USERS',
   'MANAGE_DEPARTMENTS',
   'MANAGE_TEAMS',
@@ -42,7 +61,12 @@ function canManageUsers(req: Request): boolean {
   if (req.user.role === 'SUPER_ADMIN' || req.user.role === 'DIRECTOR' || req.user.role === 'PRIMARY_ADMIN') {
     return true;
   }
-  return Array.isArray(req.user.permissions) && req.user.permissions.includes('MANAGE_USERS');
+  return Array.isArray(req.user.permissions) && (
+    req.user.permissions.includes('MANAGE_USERS') ||
+    req.user.permissions.includes('EDIT_EMPLOYEE') ||
+    req.user.permissions.includes('CREATE_EMPLOYEE') ||
+    req.user.permissions.includes('DELETE_EMPLOYEE')
+  );
 }
 
 function canManageAccountStatus(req: Request): boolean {
@@ -58,7 +82,7 @@ const userSchema = Joi.object({
   email: Joi.string().email().required(),
   firstName: Joi.string().required(),
   lastName: Joi.string().required(),
-  role: Joi.string().valid('VP', 'DIRECTOR', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD').required(),
+  role: Joi.string().trim().pattern(/^[A-Za-z][A-Za-z0-9 _-]{1,48}$/).required(),
   permissions: Joi.array().items(Joi.string().valid(...permissions)).default([]),
   departmentId: Joi.string().uuid().allow(null),
   teamId: Joi.string().uuid().allow(null),
@@ -68,9 +92,16 @@ const userSchema = Joi.object({
 });
 
 router.use('/:domain/users', authenticate, resolveTenant, requireSameTenant);
+router.use('/:domain/roles', authenticate, resolveTenant, requireSameTenant);
 
-router.get('/:domain/users', requireMinRole('MANAGER'), async (req: Request, res: Response) => {
+router.get('/:domain/users', authenticate, resolveTenant, requireSameTenant, async (req: Request, res: Response) => {
   try {
+    const role = req.user?.role;
+    const canViewEmployees = ['MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(role || '') || req.user?.permissions?.some((permission) => ['MANAGE_USERS', 'VIEW_EMPLOYEES'].includes(permission));
+    if (!canViewEmployees) {
+      res.status(403).json({ error: 'Employee viewing permission required' });
+      return;
+    }
     const schema = req.tenantSchema!;
     const users = await query(
       `SELECT id, email, first_name, last_name, role, employee_id, permissions, department_id, team_id, is_active, created_at
@@ -84,8 +115,120 @@ router.get('/:domain/users', requireMinRole('MANAGER'), async (req: Request, res
   }
 });
 
-router.post('/:domain/users', requireMinRole('DIRECTOR'), async (req: Request, res: Response) => {
+router.get('/:domain/roles', async (req: Request, res: Response) => {
   try {
+    const roles = await query(
+      `SELECT id, name, description, permissions, is_system, is_global, is_default, created_at
+       FROM ${tenantTable(req.tenantSchema!, 'roles')} ORDER BY is_global DESC, is_system DESC, name ASC`
+    );
+    res.json(roles);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to fetch roles' });
+  }
+});
+
+router.post('/:domain/roles', async (req: Request, res: Response) => {
+  try {
+    if (!canManageUsers(req)) {
+      res.status(403).json({ error: 'Permission to manage roles is required' });
+      return;
+    }
+    const { error, value } = Joi.object({
+      name: Joi.string().trim().pattern(/^[A-Za-z][A-Za-z0-9 _-]{1,48}$/).required(),
+      description: Joi.string().trim().max(255).allow('').default(''),
+      permissions: Joi.array().items(Joi.string().valid(...permissions)).default([]),
+    }).validate(req.body);
+    if (error) {
+      res.status(400).json({ error: 'Role name must be 2-49 characters and use letters, numbers, spaces, _ or -.' });
+      return;
+    }
+    const role = value.name.toUpperCase();
+    const created = await queryOne(
+      `INSERT INTO ${tenantTable(req.tenantSchema!, 'roles')} (name, description, permissions)
+      VALUES ($1, $2, $3) RETURNING id, name, description, permissions, is_system, is_global, is_default, created_at`,
+      [role, value.description, JSON.stringify(value.permissions)]
+    );
+    res.status(201).json(created);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      res.status(409).json({ error: 'This role already exists' });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Failed to create role' });
+  }
+});
+
+router.patch('/:domain/roles/:id', async (req: Request, res: Response) => {
+  try {
+    if (!canManageUsers(req)) {
+      res.status(403).json({ error: 'Permission to manage roles is required' });
+      return;
+    }
+    const { error, value } = Joi.object({
+      name: Joi.string().trim().pattern(/^[A-Za-z][A-Za-z0-9 _-]{1,48}$/).required(),
+      description: Joi.string().trim().max(255).allow('').default(''),
+      permissions: Joi.array().items(Joi.string().valid(...permissions)).default([]),
+    }).validate(req.body);
+    if (error) {
+      res.status(400).json({ error: 'Invalid role details' });
+      return;
+    }
+    const updated = await queryOne(
+      `UPDATE ${tenantTable(req.tenantSchema!, 'roles')} SET name = $1, description = $2, permissions = $3, updated_at = NOW()
+       WHERE id = $4 AND is_global = false RETURNING id, name, description, permissions, is_system, is_global, created_at`,
+      [value.name.toUpperCase(), value.description, JSON.stringify(value.permissions), req.params.id]
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Company-owned role not found or cannot be changed' });
+      return;
+    }
+    res.json(updated);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      res.status(409).json({ error: 'This role already exists' });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to update role' });
+  }
+});
+
+router.delete('/:domain/roles/:id', async (req: Request, res: Response) => {
+  try {
+    if (!canManageUsers(req)) {
+      res.status(403).json({ error: 'Permission to manage roles is required' });
+      return;
+    }
+    const assigned = await queryOne<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ${tenantTable(req.tenantSchema!, 'users')} u
+       JOIN ${tenantTable(req.tenantSchema!, 'roles')} r ON r.name = u.role WHERE r.id = $1`,
+      [req.params.id]
+    );
+    if (assigned && Number(assigned.count) > 0) {
+      res.status(409).json({ error: 'Reassign employees before deleting this role' });
+      return;
+    }
+    const deleted = await queryOne(
+      `DELETE FROM ${tenantTable(req.tenantSchema!, 'roles')} WHERE id = $1 AND is_global = false RETURNING id`,
+      [req.params.id]
+    );
+    if (!deleted) {
+      res.status(404).json({ error: 'Company-owned role not found or cannot be deleted' });
+      return;
+    }
+    res.json({ message: 'Role deleted successfully' });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete role' });
+  }
+});
+
+router.post('/:domain/users', async (req: Request, res: Response) => {
+  try {
+    if (!canManageUsers(req) || (!req.user?.permissions?.includes('CREATE_EMPLOYEE') && !['DIRECTOR', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(req.user?.role || ''))) {
+      res.status(403).json({ error: 'Employee creation permission required' });
+      return;
+    }
     const { error, value } = userSchema.validate(req.body);
     if (error) {
       res.status(400).json({ error: error.details[0].message });
@@ -94,6 +237,11 @@ router.post('/:domain/users', requireMinRole('DIRECTOR'), async (req: Request, r
 
     const schema = req.tenantSchema!;
     const companyCode = req.user!.companyCode;
+    const roleExists = await queryOne<{ name: string }>(`SELECT name FROM ${tenantTable(schema, 'roles')} WHERE name = $1`, [value.role.toUpperCase()]);
+    if (!roleExists) {
+      res.status(400).json({ error: 'Selected role does not exist for this company' });
+      return;
+    }
     const tempPassword = value.password || generateTempPassword();
     const passwordHash = await hashPassword(tempPassword);
 
@@ -112,7 +260,7 @@ router.post('/:domain/users', requireMinRole('DIRECTOR'), async (req: Request, r
         passwordHash,
         value.firstName,
         value.lastName,
-        value.role,
+        value.role.toUpperCase(),
         employeeId,
         JSON.stringify(value.permissions),
         value.departmentId,
@@ -148,11 +296,11 @@ router.post('/:domain/users', requireMinRole('DIRECTOR'), async (req: Request, r
 });
 
 const roleUpdateSchema = Joi.object({
-  role: Joi.string().valid('VP', 'DIRECTOR', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD').required(),
+  role: Joi.string().trim().pattern(/^[A-Za-z][A-Za-z0-9 _-]{1,48}$/).required(),
   permissions: Joi.array().items(Joi.string().valid(...permissions)).required(),
 });
 
-router.patch('/:domain/users/:id/role', requireMinRole('PRIMARY_ADMIN'), async (req: Request, res: Response) => {
+router.patch('/:domain/users/:id/role', async (req: Request, res: Response) => {
   try {
     if (!canManageUsers(req)) {
       res.status(403).json({ error: 'Insufficient permissions' });
@@ -167,6 +315,11 @@ router.patch('/:domain/users/:id/role', requireMinRole('PRIMARY_ADMIN'), async (
 
     const schema = req.tenantSchema!;
     const userId = req.params.id;
+    const roleExists = await queryOne<{ name: string }>(`SELECT name FROM ${tenantTable(schema, 'roles')} WHERE name = $1`, [value.role.toUpperCase()]);
+    if (!roleExists) {
+      res.status(400).json({ error: 'Selected role does not exist for this company' });
+      return;
+    }
 
     const existingUser = await queryOne(
       `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND role != 'INTERN'`,
@@ -180,7 +333,7 @@ router.patch('/:domain/users/:id/role', requireMinRole('PRIMARY_ADMIN'), async (
 
     await query(
       `UPDATE ${tenantTable(schema, 'users')} SET role = $1, permissions = $2 WHERE id = $3`,
-      [value.role, JSON.stringify(value.permissions), userId]
+      [value.role.toUpperCase(), JSON.stringify(value.permissions), userId]
     );
 
     await logAudit(null, schema, {
@@ -248,7 +401,7 @@ router.patch('/:domain/users/:id/status', async (req: Request, res: Response) =>
 
 router.delete('/:domain/users/:id', async (req: Request, res: Response) => {
   try {
-    if (!canManageAccountStatus(req)) {
+    if (!canManageAccountStatus(req) && !req.user?.permissions?.includes('DELETE_EMPLOYEE')) {
       res.status(403).json({ error: 'Insufficient permissions' });
       return;
     }

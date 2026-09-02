@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { Award, FilePlus2, Send, Sparkles, Download } from 'lucide-react';
 
 interface Certificate {
   id: string;
@@ -202,14 +203,16 @@ export default function CertificatesPage({ params }: { params: { domain: string 
 
   return (
     <DashboardLayout domain={params.domain}>
-      <h2 className="text-2xl font-bold mb-6">Certificates</h2>
+      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div><p className="text-sm font-semibold uppercase tracking-[0.18em] text-amber-600">Recognition center</p><h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Certificates</h2><p className="mt-2 text-sm text-slate-500">Create polished completion certificates and deliver recognition at scale.</p></div>
+        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800"><Award className="h-5 w-5" />{certs.length} issued</div>
+      </div>
 
       {isSuperAdmin && (
         <div className="grid gap-6 lg:grid-cols-2 mb-8">
-          <form onSubmit={handleCreateTemplate} className="card space-y-4">
+          <form onSubmit={handleCreateTemplate} className="card space-y-4 border-t-4 border-t-violet-500">
             <div>
-              <h3 className="text-lg font-semibold">Create Certificate Template</h3>
-              <p className="text-sm text-gray-500 mt-1">Use {'{name}'} or {'{intern_id}'} to auto-fill intern details.</p>
+              <div className="flex items-center gap-3"><div className="rounded-xl bg-violet-50 p-2.5 text-violet-600"><FilePlus2 className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create certificate template</h3><p className="mt-1 text-sm text-slate-500">Use {'{name}'} or {'{intern_id}'} to auto-fill intern details.</p></div></div>
             </div>
 
             {formMessage && <p className="text-sm text-green-700">{formMessage}</p>}
@@ -230,15 +233,14 @@ export default function CertificatesPage({ params }: { params: { domain: string 
               <label className="block text-sm font-medium mb-1">Footer</label>
               <input value={templateFooter} onChange={(e) => setTemplateFooter(e.target.value)} className="w-full border rounded px-3 py-2" placeholder="Signed by the company" />
             </div>
-            <button type="submit" disabled={isSavingTemplate} className="btn-primary px-4 py-2">
+            <button type="submit" disabled={isSavingTemplate} className="btn-primary px-4 py-2"><Sparkles className="mr-2 h-4 w-4" />
               {isSavingTemplate ? 'Saving...' : 'Save Template'}
             </button>
           </form>
 
-          <form onSubmit={handleIssueCertificates} className="card space-y-4">
+          <form onSubmit={handleIssueCertificates} className="card space-y-4 border-t-4 border-t-amber-500">
             <div>
-              <h3 className="text-lg font-semibold">Issue Certificate</h3>
-              <p className="text-sm text-gray-500 mt-1">Send certificates to one intern or all interns in bulk.</p>
+              <div className="flex items-center gap-3"><div className="rounded-xl bg-amber-50 p-2.5 text-amber-600"><Send className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Issue certificates</h3><p className="mt-1 text-sm text-slate-500">Send certificates to one intern or all interns in bulk.</p></div></div>
             </div>
 
             <div>
@@ -253,7 +255,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
 
             <div>
               <label className="block text-sm font-medium mb-1">Interns</label>
-              <select multiple value={selectedInternIds} onChange={(e) => setSelectedInternIds(Array.from(e.target.selectedOptions, (option) => option.value))} className="w-full border rounded px-3 py-2 min-h-[140px]">
+              <select multiple value={selectedInternIds} onChange={(e) => setSelectedInternIds(Array.from(e.target.selectedOptions, (option) => option.value))} className="input-field min-h-[140px]">
                 {interns.map((intern) => (
                   <option key={intern.user_id} value={intern.id}>{intern.first_name} {intern.last_name} {intern.intern_id ? `(${intern.intern_id})` : ''}</option>
                 ))}
@@ -266,16 +268,17 @@ export default function CertificatesPage({ params }: { params: { domain: string 
               Issue to all interns automatically
             </label>
 
-            <button type="submit" disabled={isIssuing} className="btn-primary px-4 py-2">
+            <button type="submit" disabled={isIssuing} className="btn-primary px-4 py-2"><Send className="mr-2 h-4 w-4" />
               {isIssuing ? 'Issuing...' : 'Issue Certificate'}
             </button>
           </form>
         </div>
       )}
 
-      <div className="grid md:grid-cols-2 gap-4">
+      <div className="mb-4 flex items-end justify-between"><div><h3 className="text-xl font-bold text-slate-900">Issued certificates</h3><p className="mt-1 text-sm text-slate-500">A record of recognition shared with your interns.</p></div><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{certs.length} records</span></div>
+      <div className="grid gap-5 md:grid-cols-2">
         {certs.map((c) => (
-          <div key={c.id} className="card">
+          <div key={c.id} className="card border-t-4 border-t-amber-400">
             {isIntern ? (
               <div className="p-6 bg-white rounded-3xl border border-slate-200 shadow-sm">
                 <div className="text-center mb-8">
@@ -290,7 +293,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
                     {c.issued_at && <p className="text-xs uppercase tracking-[0.24em] text-slate-500">Issued on {new Date(c.issued_at).toLocaleDateString()}</p>}
                     <p className="text-xs text-slate-500">Status: {c.status}</p>
                   </div>
-                  <button type="button" onClick={() => downloadCertificate(c)} className="btn-primary px-4 py-2">
+                  <button type="button" onClick={() => downloadCertificate(c)} className="btn-primary px-4 py-2"><Download className="mr-2 h-4 w-4" />
                     Download Certificate
                   </button>
                 </div>

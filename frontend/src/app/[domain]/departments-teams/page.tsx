@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { hasMinRole, hasPermission } from '@/lib/permissions';
+import { Building2, Users, Plus, Network } from 'lucide-react';
 
 interface Department { id: string; name: string; description?: string | null; head_name?: string | null; }
 interface Team { id: string; name: string; description?: string | null; department_id: string; department_name?: string; lead_name?: string | null; }
@@ -95,8 +96,15 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
   return (
     <DashboardLayout domain={params.domain}>
       <div className="mb-6">
-        <h2 className="text-2xl font-bold">Departments & Teams</h2>
-        <p className="mt-1 text-sm text-slate-600">Create and organize company departments and teams from the portal.</p>
+        <p className="text-sm font-semibold uppercase tracking-[0.18em] text-blue-600">Organization</p>
+        <h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Departments & Teams</h2>
+        <p className="mt-2 max-w-2xl text-sm text-slate-500">Build a clear operating structure for your company, assign owners, and keep every team connected.</p>
+      </div>
+
+      <div className="mb-6 grid gap-3 sm:grid-cols-3">
+        <div className="card flex items-center gap-4 border-l-4 border-l-blue-500 p-4"><div className="rounded-xl bg-blue-50 p-3 text-blue-600"><Building2 className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Departments</p><p className="text-2xl font-bold text-slate-900">{departments.length}</p></div></div>
+        <div className="card flex items-center gap-4 border-l-4 border-l-emerald-500 p-4"><div className="rounded-xl bg-emerald-50 p-3 text-emerald-600"><Network className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Teams</p><p className="text-2xl font-bold text-slate-900">{teams.length}</p></div></div>
+        <div className="card flex items-center gap-4 border-l-4 border-l-amber-500 p-4"><div className="rounded-xl bg-amber-50 p-3 text-amber-600"><Users className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Available owners</p><p className="text-2xl font-bold text-slate-900">{users.length}</p></div></div>
       </div>
 
       {message && <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">{message}</div>}
@@ -105,7 +113,7 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
       <div className="grid gap-6 xl:grid-cols-2">
         {canManageDepartments && (
           <form onSubmit={handleCreateDepartment} className="card space-y-4">
-            <h3 className="text-lg font-semibold">Create Department</h3>
+            <div className="flex items-center gap-3"><div className="rounded-xl bg-blue-50 p-2.5 text-blue-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create Department</h3><p className="text-xs text-slate-500">Define a new area of responsibility.</p></div></div>
             <input className="input-field" placeholder="Department name" value={departmentForm.name} onChange={(e) => setDepartmentForm({ ...departmentForm, name: e.target.value })} required />
             <textarea className="input-field" rows={3} placeholder="Description" value={departmentForm.description} onChange={(e) => setDepartmentForm({ ...departmentForm, description: e.target.value })} />
             <select className="input-field" value={departmentForm.headUserId} onChange={(e) => setDepartmentForm({ ...departmentForm, headUserId: e.target.value })}>
@@ -120,7 +128,7 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
 
         {canManageTeams && (
           <form onSubmit={handleCreateTeam} className="card space-y-4">
-            <h3 className="text-lg font-semibold">Create Team</h3>
+            <div className="flex items-center gap-3"><div className="rounded-xl bg-emerald-50 p-2.5 text-emerald-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create Team</h3><p className="text-xs text-slate-500">Place a focused group inside a department.</p></div></div>
             <input className="input-field" placeholder="Team name" value={teamForm.name} onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })} required />
             <select className="input-field" value={teamForm.departmentId} onChange={(e) => setTeamForm({ ...teamForm, departmentId: e.target.value })} required>
               <option value="">Select department</option>
@@ -143,11 +151,11 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         {canManageDepartments && (
           <div className="card">
-            <h3 className="mb-4 text-lg font-semibold">Departments</h3>
+            <div className="mb-4 flex items-center justify-between"><div><h3 className="text-lg font-semibold text-slate-900">Departments</h3><p className="text-xs text-slate-500">Company-wide ownership areas</p></div><span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">{departments.length} total</span></div>
             <div className="space-y-3">
               {departments.map((department) => (
-                <div key={department.id} className="rounded-lg border border-slate-200 p-3">
-                  <p className="font-medium">{department.name}</p>
+                <div key={department.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition hover:border-blue-200 hover:bg-blue-50/30">
+                  <p className="font-semibold text-slate-800">{department.name}</p>
                   {department.description && <p className="text-sm text-slate-600">{department.description}</p>}
                   {department.head_name && <p className="text-xs text-slate-500">Head: {department.head_name}</p>}
                 </div>
@@ -158,11 +166,11 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
 
         {canManageTeams && (
           <div className="card">
-            <h3 className="mb-4 text-lg font-semibold">Teams</h3>
+            <div className="mb-4 flex items-center justify-between"><div><h3 className="text-lg font-semibold text-slate-900">Teams</h3><p className="text-xs text-slate-500">Delivery groups and leads</p></div><span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">{teams.length} total</span></div>
             <div className="space-y-3">
               {teams.map((team) => (
-                <div key={team.id} className="rounded-lg border border-slate-200 p-3">
-                  <p className="font-medium">{team.name}</p>
+                <div key={team.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition hover:border-emerald-200 hover:bg-emerald-50/30">
+                  <p className="font-semibold text-slate-800">{team.name}</p>
                   <p className="text-sm text-slate-600">{team.department_name || 'Department'}{team.description ? ` • ${team.description}` : ''}</p>
                   {team.lead_name && <p className="text-xs text-slate-500">Lead: {team.lead_name}</p>}
                 </div>

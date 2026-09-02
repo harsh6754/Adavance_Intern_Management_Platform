@@ -118,9 +118,19 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
 
   return (
     <DashboardLayout domain={params.domain}>
-      <div className="flex justify-between items-center mb-6">
-        <h2 className="text-2xl font-bold">Intern Management</h2>
+      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <p className="text-sm font-semibold uppercase tracking-[0.18em] text-emerald-600">Talent program</p>
+          <h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Interns</h2>
+          <p className="mt-1 text-sm text-slate-500">Manage intern profiles, reporting lines, leave, and account access.</p>
+        </div>
         <button onClick={() => setShowForm(true)} className="btn-primary">+ Create Intern</button>
+      </div>
+
+      <div className="mb-6 grid gap-3 sm:grid-cols-3">
+        <div className="card border-l-4 border-l-emerald-500 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total interns</p><p className="mt-1 text-2xl font-bold text-slate-900">{interns.length}</p></div>
+        <div className="card border-l-4 border-l-blue-500 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Active accounts</p><p className="mt-1 text-2xl font-bold text-slate-900">{interns.filter((intern) => intern.is_active).length}</p></div>
+        <div className="card border-l-4 border-l-violet-500 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current cycle</p><p className="mt-1 text-2xl font-bold text-slate-900">{form.internshipCycle}</p></div>
       </div>
 
       {credentials && (
@@ -135,6 +145,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
 
       {showForm && (
         <form onSubmit={handleCreate} className="card mb-6 space-y-4">
+          <div className="border-b border-slate-200 pb-4"><p className="text-xs font-semibold uppercase tracking-wide text-emerald-600">New profile</p><h3 className="mt-1 text-xl font-bold text-slate-900">Create intern account</h3><p className="mt-1 text-sm text-slate-500">Set the intern&apos;s placement and leave allowance before generating credentials.</p></div>
           <div className="grid md:grid-cols-2 gap-4">
             <input className="input-field" placeholder="First Name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required />
             <input className="input-field" placeholder="Last Name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required />
@@ -194,6 +205,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
       )}
 
       <div className="card overflow-x-auto">
+        <div className="mb-4 flex items-center justify-between"><div><h3 className="text-lg font-bold text-slate-900">Intern directory</h3><p className="text-sm text-slate-500">Placement and account status at a glance.</p></div><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{interns.length} profiles</span></div>
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-gray-500">
@@ -214,7 +226,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
                 <td className="py-3 pr-4">{i.department_name}</td>
                 <td className="py-3 pr-4">{i.team_name}</td>
                 <td className="py-3 pr-4">{i.internship_cycle}</td>
-                <td className="py-3"><span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs">{i.status}</span></td>
+                <td className="py-3"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${i.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{i.is_active ? 'Active' : 'Inactive'}</span><span className="ml-2 text-xs text-slate-400">{i.status}</span></td>
                 {canManageAccountStatus && (
                   <td className="py-3">
                     <div className="flex gap-2">

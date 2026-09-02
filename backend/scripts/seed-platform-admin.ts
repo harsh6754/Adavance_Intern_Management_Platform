@@ -43,9 +43,6 @@ async function run() {
       [email, employeeId]
     );
 
-    await client.query(`ALTER TABLE "${schemaName}".users DROP CONSTRAINT IF EXISTS users_role_check`);
-    await client.query(`ALTER TABLE "${schemaName}".users ADD CONSTRAINT users_role_check CHECK (role IN ('PLATFORM_ADMIN','SUPER_ADMIN','DIRECTOR','PRIMARY_ADMIN','MANAGER','TEAM_LEAD','INTERN'))`);
-
     if (existingUser.rowCount === 0) {
       const passwordHash = await hashPassword(password);
       await client.query(

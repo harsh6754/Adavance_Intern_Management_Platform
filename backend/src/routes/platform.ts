@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { authenticate } from '../middleware/auth';
 import { requirePlatformAdmin } from '../middleware/rbac';
-import { query, queryOne, tenantTable } from '../db';
+import { ensureTenantUserPermissions, query, queryOne, tenantTable } from '../db';
 
 const router = Router();
 
@@ -25,6 +25,117 @@ async function ensurePlatformNotificationsTable() {
 }
 
 const COMPANY_QUERY = "SELECT id, name, domain, company_code, logo_url, status, created_at, updated_at, schema_name FROM companies WHERE domain != 'platform' ORDER BY created_at DESC";
+
+async function ensurePlatformRolesTable() {
+  await query(`
+    CREATE TABLE IF NOT EXISTS platform_roles (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      name VARCHAR(50) NOT NULL UNIQUE,
+      description TEXT,
+      permissions JSONB NOT NULL DEFAULT '[]',
+      is_default BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+  await query(`INSERT INTO platform_roles (name, description, is_default) VALUES
+    ('VP', 'Vice President', true), ('DIRECTOR', 'Director', false),
+    ('PRIMARY_ADMIN', 'Company administrator', false), ('MANAGER', 'Manager', false),
+    ('TEAM_LEAD', 'Team lead', false), ('INTERN', 'Intern', false)
+    ON CONFLICT (name) DO NOTHING`);
+}
+
+router.get('/roles', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    await ensurePlatformRolesTable();
+    const globalRoles = await query('SELECT id, name, description, permissions, is_default, created_at FROM platform_roles ORDER BY name');
+    const companies = await query<{ name: string; domain: string; schema_name: string }>("SELECT name, domain, schema_name FROM companies WHERE domain != 'platform'");
+    const companyRoles = (await Promise.all(companies.map(async (company) => {
+      try {
+        await ensureTenantUserPermissions(company.schema_name);
+        const rows = await query(`SELECT id, name, description, permissions, is_global, is_default, created_at FROM ${tenantTable(company.schema_name, 'roles')} WHERE is_global = false ORDER BY name`);
+        return rows.map((role) => ({ ...role, companyName: company.name, companyDomain: company.domain }));
+      } catch {
+        return [];
+      }
+    }))).flat();
+    res.json({ globalRoles, companyRoles });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load platform roles' });
+  }
+});
+
+router.post('/roles', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformRolesTable();
+    const name = String(req.body?.name || '').trim().toUpperCase();
+    const description = String(req.body?.description || '').trim();
+    const permissions = Array.isArray(req.body?.permissions) ? req.body.permissions.filter((permission: unknown) => typeof permission === 'string') : [];
+    const isDefault = Boolean(req.body?.isDefault);
+    if (!/^[A-Z][A-Z0-9 _-]{1,48}$/.test(name)) {
+      res.status(400).json({ error: 'Role name must be 2-49 characters and use letters, numbers, spaces, _ or -.' });
+      return;
+    }
+    if (isDefault) await query('UPDATE platform_roles SET is_default = false');
+    const role = await queryOne(`INSERT INTO platform_roles (name, description, permissions, is_default) VALUES ($1, $2, $3, $4) RETURNING id, name, description, permissions, is_default, created_at`, [name, description, JSON.stringify(permissions), isDefault]);
+    const companies = await query<{ schema_name: string }>("SELECT schema_name FROM companies WHERE domain != 'platform'");
+    for (const company of companies) {
+      await ensureTenantUserPermissions(company.schema_name);
+      if (isDefault) await query(`UPDATE ${tenantTable(company.schema_name, 'roles')} SET is_default = false WHERE is_global = true`);
+      await query(`INSERT INTO ${tenantTable(company.schema_name, 'roles')} (name, description, permissions, is_system, is_global, is_default) VALUES ($1, $2, $3, true, true, $4) ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, permissions = EXCLUDED.permissions, is_global = true, is_default = EXCLUDED.is_default`, [name, description, JSON.stringify(permissions), isDefault]);
+    }
+    res.status(201).json(role);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      res.status(409).json({ error: 'This platform role already exists' });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Failed to create platform role' });
+  }
+});
+
+router.patch('/roles/:id', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformRolesTable();
+    const existing = await queryOne<{ name: string }>('SELECT name FROM platform_roles WHERE id = $1', [req.params.id]);
+    if (!existing) { res.status(404).json({ error: 'Platform role not found' }); return; }
+    const name = String(req.body?.name || '').trim().toUpperCase();
+    const description = String(req.body?.description || '').trim();
+    const isDefault = Boolean(req.body?.isDefault);
+    if (!/^[A-Z][A-Z0-9 _-]{1,48}$/.test(name)) { res.status(400).json({ error: 'Invalid role name' }); return; }
+    if (isDefault) await query('UPDATE platform_roles SET is_default = false');
+    const updated = await queryOne(`UPDATE platform_roles SET name = $1, description = $2, is_default = $3, updated_at = NOW() WHERE id = $4 RETURNING id, name, description, permissions, is_default, created_at`, [name, description, isDefault, req.params.id]);
+    const companies = await query<{ schema_name: string }>("SELECT schema_name FROM companies WHERE domain != 'platform'");
+    for (const company of companies) {
+      await ensureTenantUserPermissions(company.schema_name);
+      if (isDefault) await query(`UPDATE ${tenantTable(company.schema_name, 'roles')} SET is_default = false WHERE is_global = true`);
+      await query(`UPDATE ${tenantTable(company.schema_name, 'roles')} SET name = $1, description = $2, is_default = $3, updated_at = NOW() WHERE name = $4 AND is_global = true`, [name, description, isDefault, existing.name]);
+    }
+    res.json(updated);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') { res.status(409).json({ error: 'This platform role already exists' }); return; }
+    res.status(500).json({ error: 'Failed to update platform role' });
+  }
+});
+
+router.delete('/roles/:id', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformRolesTable();
+    const existing = await queryOne<{ name: string }>('SELECT name FROM platform_roles WHERE id = $1', [req.params.id]);
+    if (!existing) { res.status(404).json({ error: 'Platform role not found' }); return; }
+    const companies = await query<{ schema_name: string }>("SELECT schema_name FROM companies WHERE domain != 'platform'");
+    for (const company of companies) {
+      await ensureTenantUserPermissions(company.schema_name);
+      const assigned = await queryOne<{ count: string }>(`SELECT COUNT(*)::text AS count FROM ${tenantTable(company.schema_name, 'users')} WHERE role = $1`, [existing.name]);
+      if (assigned && Number(assigned.count) > 0) { res.status(409).json({ error: 'Reassign employees using this role before deleting it' }); return; }
+    }
+    await query('DELETE FROM platform_roles WHERE id = $1', [req.params.id]);
+    for (const company of companies) await query(`DELETE FROM ${tenantTable(company.schema_name, 'roles')} WHERE name = $1 AND is_global = true`, [existing.name]);
+    res.json({ message: 'Platform role deleted successfully' });
+  } catch (err) { res.status(500).json({ error: 'Failed to delete platform role' }); }
+});
 
 async function buildCompanyCounts(company: { schema_name: string }) {
   try {

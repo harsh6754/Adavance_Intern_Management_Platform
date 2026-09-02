@@ -82,9 +82,46 @@ export async function ensureTenantUserPermissions(
   schema: string,
   client: PoolClient | typeof pool = pool
 ): Promise<void> {
+  await client.query(`CREATE TABLE IF NOT EXISTS public.platform_roles (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), name VARCHAR(50) NOT NULL UNIQUE,
+    description TEXT, permissions JSONB NOT NULL DEFAULT '[]',
+    is_default BOOLEAN NOT NULL DEFAULT false, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW()
+  )`);
   await client.query(
     `ALTER TABLE IF EXISTS "${schema}".users ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT '[]'`
   );
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS "${schema}".roles (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      name VARCHAR(50) NOT NULL UNIQUE,
+      description TEXT,
+      permissions JSONB NOT NULL DEFAULT '[]',
+      is_system BOOLEAN NOT NULL DEFAULT false,
+      is_global BOOLEAN NOT NULL DEFAULT false,
+      is_default BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".roles ADD COLUMN IF NOT EXISTS is_global BOOLEAN NOT NULL DEFAULT false`);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".roles ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT false`);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".users DROP CONSTRAINT IF EXISTS users_role_check`);
+  await client.query(`
+    INSERT INTO "${schema}".roles (name, description, is_system, is_global) VALUES
+      ('VP', 'Vice President', true, true),
+      ('DIRECTOR', 'Director', true, true),
+      ('PRIMARY_ADMIN', 'Company administrator', true, true),
+      ('MANAGER', 'Manager', true, true),
+      ('TEAM_LEAD', 'Team lead', true, true),
+      ('INTERN', 'Intern', true, true)
+    ON CONFLICT (name) DO NOTHING
+  `);
+  await client.query(`UPDATE "${schema}".roles SET is_system = true, is_global = true WHERE name IN ('VP', 'DIRECTOR', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD', 'INTERN')`);
+  await client.query(`
+    INSERT INTO "${schema}".roles (name, description, permissions, is_system, is_global, is_default)
+    SELECT name, description, permissions, true, true, is_default FROM public.platform_roles
+    ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, permissions = EXCLUDED.permissions, is_global = true, is_default = EXCLUDED.is_default
+  `);
 }
 
 export async function ensureTenantSessionTables(schema: string): Promise<void> {

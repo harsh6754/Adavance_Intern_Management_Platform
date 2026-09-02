@@ -178,7 +178,11 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     if (company.status === 'SUSPENDED' || company.status === 'DEACTIVATED') {
-      res.status(403).json({ error: 'Your company account is not currently active.' });
+      res.status(403).json({ 
+        error: 'Your company account has been deactivated by the platform administrator. Please contact the platform administrator to reactivate your account.',
+        isCompanyDeactivated: true,
+        companyStatus: company.status
+      });
       return;
     }
 
@@ -262,20 +266,57 @@ router.get('/me', async (req: Request, res: Response) => {
 
     await ensureTenantUserPermissions(payload.schemaName);
 
+    // Check if company is still active
+    const company = await queryOne<Company>(
+      'SELECT id, name, domain, company_code, logo_url, branding, status FROM companies WHERE id = $1',
+      [payload.companyId]
+    );
+
+    if (!company) {
+      res.status(401).json({ 
+        error: 'Company not found',
+        isCompanyDeactivated: true
+      });
+      return;
+    }
+
+    // If company is deactivated, return error with explicit flag so frontend can show proper message
+    if (company.status === 'SUSPENDED' || company.status === 'DEACTIVATED') {
+      res.status(403).json({ 
+        error: 'Your company account has been deactivated by the platform administrator. Please contact the platform administrator to reactivate your account.',
+        isCompanyDeactivated: true,
+        companyStatus: company.status
+      });
+      return;
+    }
+
     const user = await queryOne(
-      `SELECT id, email, first_name, last_name, role, employee_id, intern_id, department_id, team_id, permissions
+      `SELECT id, email, first_name, last_name, role, employee_id, intern_id, department_id, team_id, permissions, is_active
        FROM ${tenantTable(payload.schemaName, 'users')} WHERE id = $1`,
       [payload.userId]
     );
 
-    const company = await queryOne<Company>(
-      'SELECT id, name, domain, company_code, logo_url, branding FROM companies WHERE id = $1',
-      [payload.companyId]
-    );
+    // Check if user is still active (may have been deactivated when company was suspended)
+    if (!user || !(user.is_active as boolean)) {
+      res.status(403).json({ 
+        error: 'Your account has been deactivated. Please contact your company administrator.',
+        isCompanyDeactivated: true
+      });
+      return;
+    }
 
-    res.json({ user, company });
-  } catch {
-    res.status(401).json({ error: 'Invalid token' });
+    // Remove is_active from response, it's checked above
+    const { is_active, ...userWithoutIsActive } = user as any;
+
+    res.json({ user: userWithoutIsActive, company });
+  } catch (error: any) {
+    if (error?.name === 'JsonWebTokenError') {
+      res.status(401).json({ error: 'Invalid token' });
+    } else if (error?.name === 'TokenExpiredError') {
+      res.status(401).json({ error: 'Token expired. Please log in again.' });
+    } else {
+      res.status(401).json({ error: 'Authentication failed' });
+    }
   }
 });
 
