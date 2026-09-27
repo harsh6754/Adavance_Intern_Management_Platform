@@ -72,6 +72,19 @@ export async function setRedisJson(key: string, value: unknown, ttlSeconds = 60)
   }
 }
 
+export async function getOrSetRedisJson<T>(
+  key: string,
+  loader: () => Promise<T>,
+  ttlSeconds = 60
+): Promise<T> {
+  const cachedValue = await getRedisJson<T>(key);
+  if (cachedValue !== null) return cachedValue;
+
+  const value = await loader();
+  await setRedisJson(key, value, ttlSeconds);
+  return value;
+}
+
 export async function deleteRedisKey(key: string): Promise<void> {
   if (!isRedisReady()) return;
   try {

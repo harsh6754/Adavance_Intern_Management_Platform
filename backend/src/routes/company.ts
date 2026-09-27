@@ -20,7 +20,7 @@ import {
 import { authenticate } from '../middleware/auth';
 import { requireMinRole, requirePlatformAdmin } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
-import { deleteRedisKey } from '../redis';
+import { deleteRedisKey, getOrSetRedisJson } from '../redis';
 import {
   sendCompanyRegistrationNotification,
   sendCompanyApprovalNotification,
@@ -61,8 +61,11 @@ async function ensureLocationTables() {
 
 router.get('/locations/countries', async (_req, res) => {
   try {
-    await ensureLocationTables();
-    res.json(await query('SELECT id, name, code FROM countries ORDER BY name'));
+    const countries = await getOrSetRedisJson('company:locations:countries', async () => {
+      await ensureLocationTables();
+      return query('SELECT id, name, code FROM countries ORDER BY name');
+    }, 3600);
+    res.json(countries);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load countries' });
@@ -71,8 +74,11 @@ router.get('/locations/countries', async (_req, res) => {
 
 router.get('/locations/states/:countryId', async (req, res) => {
   try {
-    await ensureLocationTables();
-    res.json(await query('SELECT id, name FROM states WHERE country_id = $1 ORDER BY name', [req.params.countryId]));
+    const states = await getOrSetRedisJson(`company:locations:states:${req.params.countryId}`, async () => {
+      await ensureLocationTables();
+      return query('SELECT id, name FROM states WHERE country_id = $1 ORDER BY name', [req.params.countryId]);
+    }, 3600);
+    res.json(states);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load states' });
@@ -81,8 +87,11 @@ router.get('/locations/states/:countryId', async (req, res) => {
 
 router.get('/locations/cities/:stateId', async (req, res) => {
   try {
-    await ensureLocationTables();
-    res.json(await query('SELECT id, name FROM cities WHERE state_id = $1 ORDER BY name', [req.params.stateId]));
+    const cities = await getOrSetRedisJson(`company:locations:cities:${req.params.stateId}`, async () => {
+      await ensureLocationTables();
+      return query('SELECT id, name FROM cities WHERE state_id = $1 ORDER BY name', [req.params.stateId]);
+    }, 3600);
+    res.json(cities);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load cities' });
@@ -91,8 +100,11 @@ router.get('/locations/cities/:stateId', async (req, res) => {
 
 router.get('/locations/postal-codes/:cityId', async (req, res) => {
   try {
-    await ensureLocationTables();
-    res.json(await query('SELECT id, code FROM postal_codes WHERE city_id = $1 ORDER BY code', [req.params.cityId]));
+    const postalCodes = await getOrSetRedisJson(`company:locations:postal-codes:${req.params.cityId}`, async () => {
+      await ensureLocationTables();
+      return query('SELECT id, code FROM postal_codes WHERE city_id = $1 ORDER BY code', [req.params.cityId]);
+    }, 3600);
+    res.json(postalCodes);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load postal codes' });
@@ -582,6 +594,7 @@ router.patch('/:domain/status', authenticate, requirePlatformAdmin, async (req: 
     }
     await deleteRedisKey('auth:active-companies');
     const updatedCompany = (result as any).company;
+    await deleteRedisKey(`company:public:${domain}`);
     const previousStatus = String((result as any).previousStatus || '').toUpperCase();
     if (updatedCompany?.email && previousStatus !== status) {
       try {
@@ -606,12 +619,32 @@ router.patch('/:domain/status', authenticate, requirePlatformAdmin, async (req: 
   }
 });
 
+// Public: list company type options for registration
+router.get('/types', async (_req: Request, res: Response) => {
+  try {
+    const types = await getOrSetRedisJson(
+      'company:types',
+      () => query<{ id: string; name: string }>('SELECT id, name FROM company_types ORDER BY name'),
+      3600
+    );
+    res.json(types);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load company types' });
+  }
+});
+
 router.get('/:domain', async (req: Request, res: Response) => {
   try {
-    const company = await queryOne(
-      `SELECT id, name, domain, company_code, logo_url, branding, status, company_type
-       FROM companies WHERE domain = $1`,
-      [req.params.domain.toLowerCase()]
+    const domain = req.params.domain.toLowerCase();
+    const company = await getOrSetRedisJson(
+      `company:public:${domain}`,
+      () => queryOne(
+        `SELECT id, name, domain, company_code, logo_url, branding, status, company_type
+         FROM companies WHERE domain = $1`,
+        [domain]
+      ),
+      60
     );
     if (!company) {
       res.status(404).json({ error: 'Company not found' });
@@ -621,17 +654,6 @@ router.get('/:domain', async (req: Request, res: Response) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to fetch company' });
-  }
-});
-
-// Public: list company type options for registration
-router.get('/types', async (_req: Request, res: Response) => {
-  try {
-    const types = await query<{ id: string; name: string }>('SELECT id, name FROM company_types ORDER BY name');
-    res.json(types);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load company types' });
   }
 });
 
@@ -771,6 +793,8 @@ router.post('/:id/activate', authenticate, requirePlatformAdmin, async (req: Req
 
     const company = (result as any).company;
 
+    if (companyData?.domain) await deleteRedisKey(`company:public:${companyData.domain}`);
+
     // Send activation email using the company data fetched before transaction
     if (companyData && companyData.email) {
       try {
@@ -844,6 +868,8 @@ router.post('/:id/deactivate', authenticate, requirePlatformAdmin, async (req: R
     await deleteRedisKey('auth:active-companies');
 
     const company = (result as any).company;
+
+    if (companyData?.domain) await deleteRedisKey(`company:public:${companyData.domain}`);
 
     // Send deactivation email using company data fetched before transaction
     if (companyData && companyData.email) {
