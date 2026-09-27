@@ -1,7 +1,14 @@
 import { Router } from 'express';
+import sanitizeHtml from 'sanitize-html';
 import { authenticate } from '../middleware/auth';
 import { requirePlatformAdmin } from '../middleware/rbac';
-import { ensureTenantUserPermissions, query, queryOne, tenantTable } from '../db';
+import { ensurePlatformOrganizationCatalog, ensureTenantUserPermissions, query, queryOne, tenantTable, withTransaction } from '../db';
+import {
+  DEFAULT_EMAIL_TEMPLATES,
+  ensureEmailTemplateTables,
+  getPlatformEmailConfiguration,
+  type EmailTemplateKey,
+} from '../services/emailTemplates';
 
 const router = Router();
 
@@ -135,6 +142,280 @@ router.delete('/roles/:id', authenticate, requirePlatformAdmin, async (req, res)
     for (const company of companies) await query(`DELETE FROM ${tenantTable(company.schema_name, 'roles')} WHERE name = $1 AND is_global = true`, [existing.name]);
     res.json({ message: 'Platform role deleted successfully' });
   } catch (err) { res.status(500).json({ error: 'Failed to delete platform role' }); }
+});
+
+async function syncOrganizationCatalogToCompanies() {
+  const companies = await query<{ schema_name: string }>("SELECT schema_name FROM companies WHERE domain != 'platform'");
+  const errors: string[] = [];
+  for (const company of companies) {
+    try {
+      await ensureTenantUserPermissions(company.schema_name);
+    } catch (error) {
+      console.error(`Failed to sync organization defaults to ${company.schema_name}:`, error);
+      errors.push(company.schema_name);
+    }
+  }
+  return errors;
+}
+
+router.post('/organization-catalog/promote', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const companyDomain = String(req.body?.companyDomain || '').toLowerCase();
+    const kind = String(req.body?.kind || '');
+    const id = String(req.body?.id || '');
+    if (!companyDomain || !id || !['department', 'team'].includes(kind)) {
+      res.status(400).json({ error: 'Company domain, entry ID, and kind are required.' });
+      return;
+    }
+    const company = await queryOne<{ schema_name: string }>(
+      'SELECT schema_name FROM companies WHERE domain = $1 AND domain != $2',
+      [companyDomain, 'platform']
+    );
+    if (!company) { res.status(404).json({ error: 'Company not found.' }); return; }
+    await ensureTenantUserPermissions(company.schema_name);
+    const schema = company.schema_name;
+
+    if (kind === 'department') {
+      const localDepartment = await queryOne<{ id: string; name: string; description: string | null; is_global: boolean }>(
+        `SELECT id, name, description, is_global FROM ${tenantTable(schema, 'departments')} WHERE id = $1 AND is_active = true`, [id]
+      );
+      if (!localDepartment) { res.status(404).json({ error: 'Active department not found.' }); return; }
+      if (localDepartment.is_global) { res.status(409).json({ error: 'This department is already a platform default.' }); return; }
+      const existingGlobal = await queryOne<{ id: string }>(
+        'SELECT id FROM platform_departments WHERE LOWER(name) = LOWER($1) AND is_active = true', [localDepartment.name]
+      );
+      const globalDepartment = existingGlobal || await queryOne<{ id: string }>(
+        `INSERT INTO platform_departments (name, description) VALUES ($1, $2) RETURNING id`,
+        [localDepartment.name, localDepartment.description]
+      );
+      const mappedElsewhere = await queryOne(
+        `SELECT id FROM ${tenantTable(schema, 'departments')} WHERE global_id = $1`, [globalDepartment!.id]
+      );
+      if (mappedElsewhere) { res.status(409).json({ error: 'This company already has the matching platform default department.' }); return; }
+      await query(
+        `UPDATE ${tenantTable(schema, 'departments')} SET global_id = $1, is_global = true WHERE id = $2`,
+        [globalDepartment!.id, localDepartment.id]
+      );
+    } else {
+      const localTeam = await queryOne<{ id: string; name: string; description: string | null; department_id: string; is_global: boolean }>(
+        `SELECT id, name, description, department_id, is_global FROM ${tenantTable(schema, 'teams')} WHERE id = $1 AND is_active = true`, [id]
+      );
+      if (!localTeam) { res.status(404).json({ error: 'Active team not found.' }); return; }
+      if (localTeam.is_global) { res.status(409).json({ error: 'This team is already a platform default.' }); return; }
+      const localDepartment = await queryOne<{ id: string; name: string; description: string | null; global_id: string | null; is_global: boolean }>(
+        `SELECT id, name, description, global_id, is_global FROM ${tenantTable(schema, 'departments')} WHERE id = $1 AND is_active = true`, [localTeam.department_id]
+      );
+      if (!localDepartment) { res.status(409).json({ error: 'The team department is not active.' }); return; }
+      let globalDepartment = localDepartment.global_id
+        ? { id: localDepartment.global_id }
+        : await queryOne<{ id: string }>('SELECT id FROM platform_departments WHERE LOWER(name) = LOWER($1) AND is_active = true', [localDepartment.name]);
+      if (!globalDepartment) {
+        globalDepartment = await queryOne<{ id: string }>(
+          'INSERT INTO platform_departments (name, description) VALUES ($1, $2) RETURNING id',
+          [localDepartment.name, localDepartment.description]
+        );
+      }
+      if (!localDepartment.is_global) {
+        const mappedDepartment = await queryOne(
+          `SELECT id FROM ${tenantTable(schema, 'departments')} WHERE global_id = $1`, [globalDepartment!.id]
+        );
+        if (mappedDepartment) { res.status(409).json({ error: 'This company already has the matching platform default department.' }); return; }
+        await query(`UPDATE ${tenantTable(schema, 'departments')} SET global_id = $1, is_global = true WHERE id = $2`, [globalDepartment!.id, localDepartment.id]);
+      }
+      let globalTeam = await queryOne<{ id: string }>(
+        'SELECT id FROM platform_teams WHERE department_id = $1 AND LOWER(name) = LOWER($2) AND is_active = true',
+        [globalDepartment!.id, localTeam.name]
+      );
+      if (!globalTeam) {
+        globalTeam = await queryOne<{ id: string }>(
+          'INSERT INTO platform_teams (department_id, name, description) VALUES ($1, $2, $3) RETURNING id',
+          [globalDepartment!.id, localTeam.name, localTeam.description]
+        );
+      }
+      const mappedTeam = await queryOne(
+        `SELECT id FROM ${tenantTable(schema, 'teams')} WHERE global_id = $1`, [globalTeam!.id]
+      );
+      if (mappedTeam) { res.status(409).json({ error: 'This company already has the matching platform default team.' }); return; }
+      await query(`UPDATE ${tenantTable(schema, 'teams')} SET global_id = $1, is_global = true WHERE id = $2`, [globalTeam!.id, localTeam.id]);
+    }
+
+    await query('UPDATE platform_organization_catalog_state SET version = version + 1 WHERE id = TRUE');
+    const syncErrors = await syncOrganizationCatalogToCompanies();
+    res.json({ message: `Company ${kind} promoted to a platform default.`, syncErrors });
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') { res.status(409).json({ error: 'A matching platform default already exists.' }); return; }
+    console.error(err);
+    res.status(500).json({ error: 'Failed to promote company entry to a platform default' });
+  }
+});
+
+router.get('/organization-catalog', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const departments = await query(
+      `SELECT d.id, d.name, d.description, d.is_active, d.created_at,
+              COALESCE(json_agg(json_build_object('id', t.id, 'name', t.name, 'description', t.description, 'is_active', t.is_active))
+                FILTER (WHERE t.id IS NOT NULL), '[]'::json) AS teams
+       FROM platform_departments d
+       LEFT JOIN platform_teams t ON t.department_id = d.id
+       GROUP BY d.id ORDER BY d.name`
+    );
+    const companies = await query<{ name: string; domain: string; schema_name: string; status: string }>(
+      "SELECT name, domain, schema_name, status FROM companies WHERE domain != 'platform' ORDER BY name"
+    );
+    const companyEntries = (await Promise.all(companies.map(async (company) => {
+      try {
+        await ensureTenantUserPermissions(company.schema_name);
+        const rows = await query(
+          `SELECT 'department' AS kind, id, name, description, NULL::text AS department_name
+           FROM ${tenantTable(company.schema_name, 'departments')} WHERE is_global = false AND is_active = true
+           UNION ALL
+           SELECT 'team' AS kind, t.id, t.name, t.description, d.name AS department_name
+           FROM ${tenantTable(company.schema_name, 'teams')} t
+           JOIN ${tenantTable(company.schema_name, 'departments')} d ON d.id = t.department_id
+           WHERE t.is_global = false AND t.is_active = true
+           ORDER BY kind, name`
+        );
+        return rows.length ? { companyName: company.name, companyDomain: company.domain, companyStatus: company.status, entries: rows } : null;
+      } catch (error) {
+        console.warn(`Unable to load local organization entries for ${company.domain}:`, error);
+        return null;
+      }
+    }))).filter(Boolean);
+    res.json({ departments, companyEntries });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load department and team defaults' });
+  }
+});
+
+router.post('/organization-catalog/departments', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const name = String(req.body?.name || '').trim();
+    const description = String(req.body?.description || '').trim();
+    if (!name || name.length > 255) { res.status(400).json({ error: 'Department name is required (max 255 characters).' }); return; }
+    const department = await queryOne(
+      `INSERT INTO platform_departments (name, description) VALUES ($1, $2) RETURNING *`,
+      [name, description || null]
+    );
+    await query('UPDATE platform_organization_catalog_state SET version = version + 1 WHERE id = TRUE');
+    const syncErrors = await syncOrganizationCatalogToCompanies();
+    res.status(201).json({ department, syncErrors });
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') { res.status(409).json({ error: 'A default department with this name already exists.' }); return; }
+    console.error(err);
+    res.status(500).json({ error: 'Failed to create default department' });
+  }
+});
+
+router.patch('/organization-catalog/departments/:id', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const name = String(req.body?.name || '').trim();
+    const description = String(req.body?.description || '').trim();
+    if (!name || name.length > 255) { res.status(400).json({ error: 'Department name is required (max 255 characters).' }); return; }
+    const department = await queryOne(
+      `UPDATE platform_departments SET name = $1, description = $2, updated_at = NOW()
+       WHERE id = $3 AND is_active = true RETURNING *`,
+      [name, description || null, req.params.id]
+    );
+    if (!department) { res.status(404).json({ error: 'Default department not found.' }); return; }
+    await query('UPDATE platform_organization_catalog_state SET version = version + 1 WHERE id = TRUE');
+    const syncErrors = await syncOrganizationCatalogToCompanies();
+    res.json({ department, syncErrors });
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') { res.status(409).json({ error: 'A default department with this name already exists.' }); return; }
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update default department' });
+  }
+});
+
+router.delete('/organization-catalog/departments/:id', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const department = await queryOne(
+      `UPDATE platform_departments SET is_active = false, updated_at = NOW()
+       WHERE id = $1 AND is_active = true RETURNING id`,
+      [req.params.id]
+    );
+    if (!department) { res.status(404).json({ error: 'Default department not found.' }); return; }
+    await query('UPDATE platform_teams SET is_active = false, updated_at = NOW() WHERE department_id = $1', [department.id]);
+    await query('UPDATE platform_organization_catalog_state SET version = version + 1 WHERE id = TRUE');
+    const syncErrors = await syncOrganizationCatalogToCompanies();
+    res.json({ message: 'Default department retired from all companies.', syncErrors });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to retire default department' });
+  }
+});
+
+router.post('/organization-catalog/teams', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const departmentId = String(req.body?.departmentId || '');
+    const name = String(req.body?.name || '').trim();
+    const description = String(req.body?.description || '').trim();
+    if (!name || name.length > 255 || !departmentId) { res.status(400).json({ error: 'Select a department and provide a team name (max 255 characters).' }); return; }
+    const team = await queryOne(
+      `INSERT INTO platform_teams (department_id, name, description)
+       SELECT id, $2, $3 FROM platform_departments WHERE id = $1 AND is_active = true
+       RETURNING *`,
+      [departmentId, name, description || null]
+    );
+    if (!team) { res.status(400).json({ error: 'Selected default department is not active.' }); return; }
+    await query('UPDATE platform_organization_catalog_state SET version = version + 1 WHERE id = TRUE');
+    const syncErrors = await syncOrganizationCatalogToCompanies();
+    res.status(201).json({ team, syncErrors });
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') { res.status(409).json({ error: 'This team already exists in that default department.' }); return; }
+    console.error(err);
+    res.status(500).json({ error: 'Failed to create default team' });
+  }
+});
+
+router.patch('/organization-catalog/teams/:id', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const departmentId = String(req.body?.departmentId || '');
+    const name = String(req.body?.name || '').trim();
+    const description = String(req.body?.description || '').trim();
+    if (!name || name.length > 255 || !departmentId) { res.status(400).json({ error: 'Select a department and provide a team name (max 255 characters).' }); return; }
+    const team = await queryOne(
+      `UPDATE platform_teams AS t SET department_id = d.id, name = $1, description = $2, updated_at = NOW()
+       FROM platform_departments d
+       WHERE t.id = $3 AND t.is_active = true AND d.id = $4 AND d.is_active = true
+       RETURNING t.*`,
+      [name, description || null, req.params.id, departmentId]
+    );
+    if (!team) { res.status(404).json({ error: 'Active default team or department not found.' }); return; }
+    await query('UPDATE platform_organization_catalog_state SET version = version + 1 WHERE id = TRUE');
+    const syncErrors = await syncOrganizationCatalogToCompanies();
+    res.json({ team, syncErrors });
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') { res.status(409).json({ error: 'This team already exists in that default department.' }); return; }
+    console.error(err);
+    res.status(500).json({ error: 'Failed to update default team' });
+  }
+});
+
+router.delete('/organization-catalog/teams/:id', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformOrganizationCatalog();
+    const team = await queryOne(
+      `UPDATE platform_teams SET is_active = false, updated_at = NOW()
+       WHERE id = $1 AND is_active = true RETURNING id`,
+      [req.params.id]
+    );
+    if (!team) { res.status(404).json({ error: 'Default team not found.' }); return; }
+    await query('UPDATE platform_organization_catalog_state SET version = version + 1 WHERE id = TRUE');
+    const syncErrors = await syncOrganizationCatalogToCompanies();
+    res.json({ message: 'Default team retired from all companies.', syncErrors });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to retire default team' });
+  }
 });
 
 async function buildCompanyCounts(company: { schema_name: string }) {
@@ -816,6 +1097,90 @@ router.patch('/settings', authenticate, requirePlatformAdmin, async (req, res) =
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to update platform settings' });
+  }
+});
+
+router.get('/email-templates', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    res.json(await getPlatformEmailConfiguration());
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load email templates' });
+  }
+});
+
+router.put('/email-templates', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const templates = req.body?.templates;
+    const signature = req.body?.signature;
+    const allowedKeys = new Set(DEFAULT_EMAIL_TEMPLATES.map((template) => template.key));
+
+    if (!Array.isArray(templates) || templates.length !== allowedKeys.size) {
+      res.status(400).json({ error: `Provide all ${allowedKeys.size} email templates.` });
+      return;
+    }
+
+    const seen = new Set<string>();
+    for (const template of templates) {
+      const key = String(template?.key || '');
+      const subject = String(template?.subject || '').trim();
+      const html = String(template?.html || '').trim();
+      if (!allowedKeys.has(key as EmailTemplateKey) || seen.has(key)) {
+        res.status(400).json({ error: 'Email template keys must be valid and unique.' });
+        return;
+      }
+      if (!subject || subject.length > 250 || !html || html.length > 30000) {
+        res.status(400).json({ error: 'Each template needs a subject (max 250 characters) and body (max 30000 characters).' });
+        return;
+      }
+      seen.add(key);
+    }
+
+    if (!signature || typeof signature !== 'object') {
+      res.status(400).json({ error: 'Provide the email signature details.' });
+      return;
+    }
+    const signerName = String(signature.name || '').trim();
+    const signerTitle = String(signature.title || '').trim();
+    const signerEmail = String(signature.email || '').trim();
+    if (signerName.length > 255 || signerTitle.length > 255 || signerEmail.length > 255) {
+      res.status(400).json({ error: 'Signature fields must be 255 characters or fewer.' });
+      return;
+    }
+    if (signerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(signerEmail)) {
+      res.status(400).json({ error: 'Enter a valid signature email address.' });
+      return;
+    }
+
+    await ensureEmailTemplateTables();
+    await withTransaction(async (client) => {
+      for (const template of templates) {
+        await client.query(
+          `INSERT INTO platform_email_templates (template_key, subject, html_body, updated_at)
+           VALUES ($1, $2, $3, NOW())
+           ON CONFLICT (template_key) DO UPDATE
+           SET subject = EXCLUDED.subject, html_body = EXCLUDED.html_body, updated_at = NOW()`,
+          [template.key, String(template.subject).trim(), sanitizeHtml(String(template.html), {
+            allowedTags: sanitizeHtml.defaults.allowedTags.concat(['h1', 'h2', 'u', 'hr']),
+            allowedAttributes: { a: ['href', 'name', 'target'] },
+            allowedSchemes: ['http', 'https', 'mailto'],
+          })]
+        );
+      }
+      await client.query(
+        `INSERT INTO platform_email_signature (id, signer_name, signer_title, signer_email, updated_at)
+         VALUES (TRUE, $1, $2, $3, NOW())
+         ON CONFLICT (id) DO UPDATE
+         SET signer_name = EXCLUDED.signer_name, signer_title = EXCLUDED.signer_title,
+             signer_email = EXCLUDED.signer_email, updated_at = NOW()`,
+        [signerName, signerTitle, signerEmail]
+      );
+    });
+
+    res.json(await getPlatformEmailConfiguration());
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to save email templates' });
   }
 });
 

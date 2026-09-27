@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { hasMinRole, hasPermission } from '@/lib/permissions';
+import { confirmAction, showMessage } from '@/lib/swal';
 
 const PERMISSION_GROUPS = [
   { title: 'Dashboard', items: [{ label: 'View dashboard', value: 'VIEW_DASHBOARD' }] },
@@ -28,7 +29,16 @@ interface Employee {
   employee_id: string;
   permissions: Permission[];
   is_active: boolean;
+  department_id: string | null;
+  department_name: string | null;
+  team_id: string | null;
+  team_name: string | null;
+  reports_to_user_id: string | null;
+  reports_to_name: string | null;
 }
+
+interface Department { id: string; name: string; }
+interface Team { id: string; name: string; department_id: string; }
 
 interface CompanyRole {
   id: string;
@@ -37,6 +47,33 @@ interface CompanyRole {
   is_system: boolean;
   is_global?: boolean;
   is_default?: boolean;
+}
+
+function hierarchyRank(role: string): number | null {
+  const normalized = role.toUpperCase().replace(/[ -]/g, '_');
+  if (normalized === 'INTERN') return 1;
+  if (['EMPLOYEE', 'ENGINEER', 'SOFTWARE_ENGINEER'].includes(normalized)) return 2;
+  if (['SENIOR_EMPLOYEE', 'SENIOR_ENGINEER', 'SENIOR_SOFTWARE_ENGINEER'].includes(normalized)) return 3;
+  if (normalized === 'TEAM_LEAD') return 4;
+  if (normalized === 'MANAGER') return 5;
+  if (normalized === 'SENIOR_MANAGER') return 6;
+  if (normalized === 'DIRECTOR') return 7;
+  if (normalized === 'SENIOR_DIRECTOR') return 8;
+  if (normalized === 'VP') return 9;
+  if (['SVP', 'EVP'].includes(normalized)) return 10;
+  if (['CTO', 'CXO'].includes(normalized)) return 11;
+  if (normalized === 'CEO') return 12;
+  return null;
+}
+
+function placementRequirements(role: string) {
+  const normalized = role.toUpperCase().replace(/[ -]/g, '_');
+  const rank = hierarchyRank(normalized);
+  return {
+    department: rank !== null && rank <= 9,
+    team: rank !== null && rank <= 3,
+    reportsTo: normalized !== 'CEO' && !['SVP', 'EVP'].includes(normalized) && rank !== null && rank < 12,
+  };
 }
 
 export default function EmployeesPage({ params }: { params: { domain: string } }) {
@@ -50,9 +87,11 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
   const canManageUsers = isSuperAdmin || hasPermission(user, 'EDIT_EMPLOYEE') || hasPermission(user, 'MANAGE_USERS') || hasMinRole(normalizedRole, 'DIRECTOR');
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<CompanyRole[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
   const [showForm, setShowForm] = useState(false);
-  const [creds, setCreds] = useState<{ employeeId: string; temporaryPassword: string } | null>(null);
-  const [form, setForm] = useState({ email: '', firstName: '', lastName: '', role: 'MANAGER', vpUserId: '', directorUserId: '' });
+  const [creds, setCreds] = useState<{ employeeId: string; temporaryPassword: string; emailSent: boolean } | null>(null);
+  const [form, setForm] = useState({ email: '', firstName: '', lastName: '', role: 'MANAGER', departmentId: '', teamId: '', reportsToUserId: '' });
   const [roleEdits, setRoleEdits] = useState<Record<string, string>>({});
   const [permissionEdits, setPermissionEdits] = useState<Record<string, Permission[]>>({});
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -60,10 +99,16 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
 
   const load = async () => {
     try {
-      const users = await apiClient.get<Employee[]>(`/${params.domain}/users`);
-      const availableRoles = await apiClient.get<CompanyRole[]>(`/${params.domain}/roles`);
+      const [users, availableRoles, availableDepartments, availableTeams] = await Promise.all([
+        apiClient.get<Employee[]>(`/${params.domain}/users`),
+        apiClient.get<CompanyRole[]>(`/${params.domain}/roles`),
+        apiClient.get<Department[]>(`/${params.domain}/departments`),
+        apiClient.get<Team[]>(`/${params.domain}/teams`),
+      ]);
       setEmployees(users);
       setRoles(availableRoles);
+      setDepartments(availableDepartments);
+      setTeams(availableTeams);
       setRoleEdits(Object.fromEntries(users.map((user) => [user.id, user.role])));
       setPermissionEdits(Object.fromEntries(users.map((user) => [user.id, user.permissions || []])));
     } catch {
@@ -78,15 +123,16 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
     try {
       const payload = {
         ...form,
-        vpUserId: form.vpUserId || null,
-        directorUserId: form.directorUserId || null,
+        departmentId: form.departmentId || null,
+        teamId: form.teamId || null,
+        reportsToUserId: form.reportsToUserId || null,
       };
-      const data = await apiClient.post<{ credentials?: typeof creds }>(`/${params.domain}/users`, payload);
+      const data = await apiClient.post<{ credentials?: NonNullable<typeof creds> }>(`/${params.domain}/users`, payload);
       if (data.credentials) setCreds(data.credentials);
       setShowForm(false);
       load();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed');
+      showMessage(err instanceof Error ? err.message : 'Failed');
     }
   };
 
@@ -115,7 +161,7 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
       await apiClient.patch(`/${params.domain}/users/${userId}/role`, { role, permissions });
       load();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Role update failed');
+      showMessage(err instanceof Error ? err.message : 'Role update failed');
     }
   };
 
@@ -137,20 +183,20 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
       await apiClient.patch(`/${params.domain}/users/${userId}/status`, { isActive });
       await load();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to update account status');
+      showMessage(err instanceof Error ? err.message : 'Failed to update account status');
     } finally {
       setProcessingId(null);
     }
   };
 
   const handleDeleteAccount = async (userId: string) => {
-    if (!window.confirm('Delete this account?')) return;
+    if (!(await confirmAction('Delete this account?', { confirmText: 'Delete account' }))) return;
     try {
       setProcessingId(userId);
       await apiClient.delete(`/${params.domain}/users/${userId}`);
       await load();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to delete account');
+      showMessage(err instanceof Error ? err.message : 'Failed to delete account');
     } finally {
       setProcessingId(null);
     }
@@ -181,29 +227,32 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
         <div className="card mb-6 bg-blue-50">
           <p><strong>Employee ID:</strong> {creds.employeeId}</p>
           <p><strong>Temp Password:</strong> {creds.temporaryPassword}</p>
+          <p><strong>Email status:</strong> {creds.emailSent ? 'Credentials emailed to employee' : 'Email could not be sent; share credentials securely'}</p>
         </div>
       )}
 
       {showForm && (
         <form onSubmit={handleCreate} className="card mb-6 grid md:grid-cols-2 gap-4">
           <input className="input-field" placeholder="Email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
-          <select className="input-field" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+          <select className="input-field" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, teamId: '', reportsToUserId: '' })}>
             {roles.map((role) => <option key={role.id} value={role.name}>{role.name}</option>)}
           </select>
           <input className="input-field" placeholder="First Name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required />
           <input className="input-field" placeholder="Last Name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required />
-          <select className="input-field" value={form.vpUserId} onChange={(e) => setForm({ ...form, vpUserId: e.target.value })}>
-            <option value="">Assign VP (optional)</option>
-            {employees.filter((employee) => employee.role === 'VP').map((employee) => (
-              <option key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name}</option>
-            ))}
+          <select className="input-field" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '' })} required={placementRequirements(form.role).department}>
+            <option value="">{placementRequirements(form.role).department ? 'Select Department' : 'Department (optional)'}</option>
+            {departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
           </select>
-          <select className="input-field" value={form.directorUserId} onChange={(e) => setForm({ ...form, directorUserId: e.target.value })}>
-            <option value="">Assign Director (optional)</option>
-            {employees.filter((employee) => employee.role === 'DIRECTOR').map((employee) => (
-              <option key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name}</option>
-            ))}
+          <select className="input-field" value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} disabled={!form.departmentId} required={placementRequirements(form.role).team}>
+            <option value="">{placementRequirements(form.role).team ? 'Select Team' : 'Team (optional)'}</option>
+            {teams.filter((team) => team.department_id === form.departmentId).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
           </select>
+          {form.role.toUpperCase() !== 'CEO' && <select className="input-field" value={form.reportsToUserId} onChange={(e) => setForm({ ...form, reportsToUserId: e.target.value })} required={placementRequirements(form.role).reportsTo}>
+            <option value="">{placementRequirements(form.role).reportsTo ? 'Select Direct Manager' : 'Reports To (optional)'}</option>
+            {employees.filter((employee) => employee.is_active && !['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(employee.role.toUpperCase()) && (hierarchyRank(employee.role) === null || hierarchyRank(form.role) === null || hierarchyRank(employee.role)! > hierarchyRank(form.role)!)).map((employee) => (
+              <option key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name} ({employee.role})</option>
+            ))}
+          </select>}
           <button type="submit" className="btn-primary md:col-span-2">Create Employee</button>
         </form>
       )}
@@ -240,6 +289,9 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
               <th className="pb-3 pr-4">Name</th>
               <th className="pb-3 pr-4">Email</th>
               <th className="pb-3 pr-4">Role</th>
+              <th className="pb-3 pr-4">Department</th>
+              <th className="pb-3 pr-4">Team</th>
+              <th className="pb-3 pr-4">Reports To</th>
               {(isSuperAdmin || canManageUsers) && <th className="pb-3 pr-4">Access</th>}
               {(isSuperAdmin || canManageUsers || canManageAccountStatus) && <th className="pb-3">Actions</th>}
             </tr>
@@ -257,14 +309,15 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
                       value={roleEdits[e.id] || e.role}
                       onChange={(event) => handleRoleChange(e.id, event.target.value)}
                     >
-                      {['DIRECTOR', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD'].map((role) => (
-                        <option key={role} value={role}>{role}</option>
-                      ))}
+                      {roles.map((role) => <option key={role.id} value={role.name}>{role.name}</option>)}
                     </select>
                   ) : (
                     e.role
                   )}
                 </td>
+                <td className="py-3 pr-4">{e.department_name || '—'}</td>
+                <td className="py-3 pr-4">{e.team_name || '—'}</td>
+                <td className="py-3 pr-4">{e.reports_to_name || '—'}</td>
                 {(isSuperAdmin || canManageUsers) && <td className="py-3 pr-4"><button type="button" onClick={() => setPermissionEditorId(e.id)} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100">Manage access <span className="ml-1 text-blue-500">({(permissionEdits[e.id] || []).length})</span></button></td>}
                 {(isSuperAdmin || canManageUsers || canManageAccountStatus) && (
                   <td className="py-3">

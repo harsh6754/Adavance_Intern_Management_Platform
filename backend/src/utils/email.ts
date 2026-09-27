@@ -1,4 +1,6 @@
 import nodemailer from 'nodemailer';
+import { queryOne, tenantTable } from '../db';
+import { renderConfiguredEmail } from '../services/emailTemplates';
 
 interface CompanyRegistrationData {
   companyName: string;
@@ -50,11 +52,78 @@ function getTransporter() {
   return transporter;
 }
 
+export async function sendAccountCredentialsEmail(data: {
+  companyName: string;
+  companyDomain: string;
+  recipientName: string;
+  recipientEmail: string;
+  accountType: 'Employee' | 'Intern';
+  role: string;
+  loginId: string;
+  password: string;
+  portalUrl: string;
+}): Promise<void> {
+  const configured = await renderConfiguredEmail('account_credentials', {
+    companyName: data.companyName,
+    companyDomain: data.companyDomain,
+    recipientName: data.recipientName,
+    recipientEmail: data.recipientEmail,
+    accountType: data.accountType,
+    role: data.role,
+    loginId: data.loginId,
+    password: data.password,
+    portalUrl: data.portalUrl,
+  });
+  const text = configured.html
+    .replace(/<\/(p|h1|h2|li|div)>/gi, '\n')
+    .replace(/<br\s*\/?\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s+/g, '\n')
+    .trim();
+
+  const info = await getTransporter().sendMail({
+    from: {
+      name: data.companyName,
+      address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
+    },
+    to: data.recipientEmail,
+    subject: configured.subject,
+    html: configured.html,
+    text,
+  });
+  console.log(`${data.accountType} credentials email sent to ${data.recipientEmail}:`, info.messageId);
+}
+
 export async function sendCompanyRegistrationNotification(data: CompanyRegistrationData): Promise<void> {
-  const adminEmail = process.env.ADMIN_EMAIL_ADDRESS || 'uniquecoder6754@gmail.com';
-  
+  let adminEmail = process.env.ADMIN_EMAIL_ADDRESS?.trim();
   if (!adminEmail) {
-    console.warn('ADMIN_EMAIL_ADDRESS not configured. Skipping admin notification.');
+    try {
+      const platform = await queryOne<{ schema_name: string; email: string }>(
+        "SELECT schema_name, email FROM companies WHERE domain = 'platform'"
+      );
+      adminEmail = platform?.email;
+      if (platform?.schema_name) {
+        const platformAdmin = await queryOne<{ email: string }>(
+          `SELECT email FROM ${tenantTable(platform.schema_name, 'users')}
+           WHERE role = 'PLATFORM_ADMIN' AND is_active = true
+           ORDER BY created_at ASC LIMIT 1`
+        );
+        adminEmail = platformAdmin?.email || adminEmail;
+      }
+    } catch (error) {
+      console.warn('Could not resolve platform administrator email from the database:', error);
+    }
+  }
+
+  if (!adminEmail) {
+    console.warn('No platform administrator email is configured. Skipping registration notification.');
     return;
   }
 
@@ -169,12 +238,21 @@ export async function sendCompanyRegistrationNotification(data: CompanyRegistrat
     </html>
   `;
 
+  const configured = await renderConfiguredEmail('registration_received', {
+    companyName: data.companyName,
+    companyEmail: data.companyEmail,
+    adminName: data.adminName,
+    companyCode: data.companyCode,
+    domain: data.domain,
+    companyType: data.companyType,
+    reviewUrl: `${process.env.ADMIN_PORTAL_URL || 'http://localhost:3000'}/platform/super-admin/companies`,
+  });
   const mailOptions = {
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
     to: adminEmail,
-    subject: `New Company Registration: ${data.companyName}`,
-    html: htmlContent,
-    text: `New Company Registration\n\nCompany Name: ${data.companyName}\nCompany Code: ${data.companyCode}\nDomain: ${data.domain}\nType: ${data.companyType}\nEmail: ${data.companyEmail}\nAdmin: ${data.adminName}\n\nPlease log in to the admin dashboard to review and approve this registration.`,
+    subject: configured.subject,
+    html: configured.html,
+    text: configured.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
   };
 
   try {
@@ -262,12 +340,13 @@ export async function sendCompanyApprovalNotification(companyEmail: string, comp
     </html>
   `;
 
+  const configured = await renderConfiguredEmail('company_approved', { companyName, portalUrl });
   const mailOptions = {
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
     to: companyEmail,
-    subject: `Registration Approved: Welcome to ${process.env.APP_NAME || 'Advanced Intern Employee Dashboard'}`,
-    html: htmlContent,
-    text: `Your company registration has been approved! You can now sign in and complete your setup at ${portalUrl}`,
+    subject: configured.subject,
+    html: configured.html,
+    text: configured.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
   };
 
   try {
@@ -345,12 +424,16 @@ export async function sendCompanyRejectionNotification(companyEmail: string, com
     </html>
   `;
 
+  const configured = await renderConfiguredEmail('company_rejected', {
+    companyName,
+    reason: reason || 'No additional review notes were provided.',
+  });
   const mailOptions = {
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
     to: companyEmail,
-    subject: `Registration Status: ${companyName}`,
-    html: htmlContent,
-    text: `Your company registration has not been approved. Please contact our support team for more information.`,
+    subject: configured.subject,
+    html: configured.html,
+    text: configured.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
   };
 
   try {
@@ -437,12 +520,13 @@ export async function sendDocumentApprovalEmail(
     </html>
   `;
 
+  const configured = await renderConfiguredEmail('document_approved', { companyEmail, companyName, documentName });
   const mailOptions = {
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
     to: companyEmail,
-    subject: `Document Approved: ${documentName}`,
-    html: htmlContent,
-    text: `Your document "${documentName}" has been approved. Thank you for submitting the required documents.`,
+    subject: configured.subject,
+    html: configured.html,
+    text: configured.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
   };
 
   try {
@@ -549,12 +633,17 @@ export async function sendDocumentRejectionEmail(
     </html>
   `;
 
+  const configured = await renderConfiguredEmail('document_rejected', {
+    companyName,
+    documentName,
+    reason: reason || 'No additional review notes were provided.',
+  });
   const mailOptions = {
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
     to: companyEmail,
-    subject: `Document Review: ${documentName} - Action Required`,
-    html: htmlContent,
-    text: `Your document "${documentName}" requires resubmission. ${reason ? `Reason: ${reason}` : 'Please contact support for details.'}`,
+    subject: configured.subject,
+    html: configured.html,
+    text: configured.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
   };
 
   try {
@@ -655,12 +744,13 @@ export async function sendCompanyActivationEmail(
     </html>
   `;
 
+  const configured = await renderConfiguredEmail('company_activated', { companyName, portalUrl });
   const mailOptions = {
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
     to: companyEmail,
-    subject: `Company Activated: ${companyName}`,
-    html: htmlContent,
-    text: `Your company has been activated! You can now access your dashboard at ${portalUrl}`,
+    subject: configured.subject,
+    html: configured.html,
+    text: configured.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
   };
 
   try {

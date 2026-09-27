@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { hasPermission, hasMinRole } from '@/lib/permissions';
+import { confirmAction, showMessage } from '@/lib/swal';
 
 interface Intern {
   id: string;
@@ -20,7 +21,7 @@ interface Intern {
 
 interface Team { id: string; name: string; department_id: string; }
 interface Department { id: string; name: string; }
-interface UserOption { id: string; first_name: string; last_name: string; role: string; email: string; }
+interface UserOption { id: string; first_name: string; last_name: string; role: string; email: string; is_active: boolean; }
 
 const DEFAULT_LEAVE_OPTIONS = [
   { code: 'SICK', name: 'Sick Leave', defaultDays: 10 },
@@ -40,8 +41,8 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
   const [departments, setDepartments] = useState<Department[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
   const [showForm, setShowForm] = useState(false);
-  const [credentials, setCredentials] = useState<{ internId: string; temporaryPassword: string; portalUrl: string } | null>(null);
-  const [form, setForm] = useState({ firstName: '', lastName: '', teamId: '', departmentId: '', internshipCycle: '2026-Q1', vpUserId: '', directorUserId: '', managerUserId: '', teamLeadUserId: '' });
+  const [credentials, setCredentials] = useState<{ internId: string; temporaryPassword: string; portalUrl: string; emailSent: boolean } | null>(null);
+  const [form, setForm] = useState({ email: '', firstName: '', lastName: '', teamId: '', departmentId: '', internshipCycle: '2026-Q1', reportsToUserId: '' });
   const [leaveConfig, setLeaveConfig] = useState(
     DEFAULT_LEAVE_OPTIONS.map((option) => ({
       code: option.code,
@@ -66,17 +67,14 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
     try {
       const payload = {
         ...form,
-        vpUserId: form.vpUserId || null,
-        directorUserId: form.directorUserId || null,
-        managerUserId: form.managerUserId || null,
-        teamLeadUserId: form.teamLeadUserId || null,
+        reportsToUserId: form.reportsToUserId || null,
         leaveConfig: leaveConfig.map((item) => ({
           code: item.code,
           enabled: item.enabled,
           allocatedDays: Number(item.allocatedDays || 0),
         })),
       };
-      const data = await apiClient.post<{ credentials: typeof credentials }>(`/${params.domain}/interns`, payload);
+      const data = await apiClient.post<{ credentials: NonNullable<typeof credentials> }>(`/${params.domain}/interns`, payload);
       setCredentials(data.credentials);
       setShowForm(false);
       setLeaveConfig(DEFAULT_LEAVE_OPTIONS.map((option) => ({
@@ -87,7 +85,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
       })));
       load();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed');
+      showMessage(err instanceof Error ? err.message : 'Failed');
     }
   };
 
@@ -97,20 +95,20 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
       await apiClient.patch(`/${params.domain}/users/${userId}/status`, { isActive });
       await load();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to update account status');
+      showMessage(err instanceof Error ? err.message : 'Failed to update account status');
     } finally {
       setProcessingId(null);
     }
   };
 
   const handleDeleteAccount = async (userId: string) => {
-    if (!window.confirm('Delete this intern account?')) return;
+    if (!(await confirmAction('Delete this intern account?', { confirmText: 'Delete account' }))) return;
     try {
       setProcessingId(userId);
       await apiClient.delete(`/${params.domain}/users/${userId}`);
       await load();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to delete account');
+      showMessage(err instanceof Error ? err.message : 'Failed to delete account');
     } finally {
       setProcessingId(null);
     }
@@ -139,6 +137,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
           <p><strong>Intern ID:</strong> {credentials.internId}</p>
           <p><strong>Password:</strong> {credentials.temporaryPassword}</p>
           <p><strong>Portal:</strong> {credentials.portalUrl}</p>
+          <p><strong>Email status:</strong> {credentials.emailSent ? 'Credentials emailed to intern' : 'Email could not be sent; share credentials securely'}</p>
           <button onClick={() => setCredentials(null)} className="text-sm text-green-700 mt-2">Dismiss</button>
         </div>
       )}
@@ -147,24 +146,21 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
         <form onSubmit={handleCreate} className="card mb-6 space-y-4">
           <div className="border-b border-slate-200 pb-4"><p className="text-xs font-semibold uppercase tracking-wide text-emerald-600">New profile</p><h3 className="mt-1 text-xl font-bold text-slate-900">Create intern account</h3><p className="mt-1 text-sm text-slate-500">Set the intern&apos;s placement and leave allowance before generating credentials.</p></div>
           <div className="grid md:grid-cols-2 gap-4">
+            <label className="block text-sm font-medium text-slate-700">Email Address<input className="input-field mt-1" type="email" placeholder="intern@company.com" autoComplete="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required /></label>
             <input className="input-field" placeholder="First Name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required />
             <input className="input-field" placeholder="Last Name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required />
-            <select className="input-field" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value })} required>
+            <select className="input-field" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '' })} required>
               <option value="">Select Department</option>
               {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
-            <select className="input-field" value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} required>
+            <select className="input-field" value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} disabled={!form.departmentId} required>
               <option value="">Select Team</option>
-              {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              {teams.filter((team) => team.department_id === form.departmentId).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
             </select>
             <input className="input-field" placeholder="Internship Cycle" value={form.internshipCycle} onChange={(e) => setForm({ ...form, internshipCycle: e.target.value })} />
-            <select className="input-field" value={form.managerUserId} onChange={(e) => setForm({ ...form, managerUserId: e.target.value })}>
-              <option value="">Assign Manager (optional)</option>
-              {users.filter((u) => u.role === 'MANAGER').map((u) => <option key={u.id} value={u.id}>{u.first_name} {u.last_name}</option>)}
-            </select>
-            <select className="input-field" value={form.teamLeadUserId} onChange={(e) => setForm({ ...form, teamLeadUserId: e.target.value })}>
-              <option value="">Assign Team Lead (optional)</option>
-              {users.filter((u) => u.role === 'TEAM_LEAD').map((u) => <option key={u.id} value={u.id}>{u.first_name} {u.last_name}</option>)}
+            <select className="input-field" value={form.reportsToUserId} onChange={(e) => setForm({ ...form, reportsToUserId: e.target.value })} required>
+              <option value="">Select Direct Manager</option>
+              {users.filter((u) => u.is_active && !['INTERN', 'PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(u.role.toUpperCase())).map((u) => <option key={u.id} value={u.id}>{u.first_name} {u.last_name} ({u.role})</option>)}
             </select>
           </div>
 

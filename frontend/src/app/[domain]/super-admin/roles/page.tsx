@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { ShieldCheck, Globe2, Building2 } from 'lucide-react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { confirmAction } from '@/lib/swal';
 
 interface GlobalRole { id: string; name: string; description?: string; permissions?: string[]; is_default: boolean; }
 interface CompanyRole extends GlobalRole { companyName: string; companyDomain: string; is_global: boolean; }
@@ -48,7 +49,7 @@ export default function PlatformRolesPage({ params }: { params: { domain: string
   };
 
   const deleteRole = async (role: GlobalRole) => {
-    if (!window.confirm(`Delete ${role.name} from all companies?`)) return;
+    if (!(await confirmAction(`Delete ${role.name} from all companies?`, { confirmText: 'Delete role' }))) return;
     try { await api.delete(`/platform/roles/${role.id}`); setMessage('Global role deleted from all companies.'); await load(); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to delete role'); }
   };

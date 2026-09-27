@@ -82,6 +82,19 @@ export async function ensureTenantUserPermissions(
   schema: string,
   client: PoolClient | typeof pool = pool
 ): Promise<void> {
+  if (client === pool) {
+    await withSchemaLock(schema, (lockedClient) => ensureTenantUserPermissionsLocked(schema, lockedClient));
+    return;
+  }
+
+  await client.query('SELECT pg_advisory_xact_lock($1)', [schemaLockKey(schema)]);
+  await ensureTenantUserPermissionsLocked(schema, client as PoolClient);
+}
+
+async function ensureTenantUserPermissionsLocked(
+  schema: string,
+  client: PoolClient
+): Promise<void> {
   await client.query(`CREATE TABLE IF NOT EXISTS public.platform_roles (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), name VARCHAR(50) NOT NULL UNIQUE,
     description TEXT, permissions JSONB NOT NULL DEFAULT '[]',
@@ -108,20 +121,121 @@ export async function ensureTenantUserPermissions(
   await client.query(`ALTER TABLE IF EXISTS "${schema}".users DROP CONSTRAINT IF EXISTS users_role_check`);
   await client.query(`
     INSERT INTO "${schema}".roles (name, description, is_system, is_global) VALUES
+      ('CEO', 'Chief Executive Officer', true, true),
+      ('CTO', 'Chief Technology Officer', true, true),
+      ('CXO', 'Chief Experience Officer', true, true),
+      ('EVP', 'Executive Vice President', true, true),
+      ('SVP', 'Senior Vice President', true, true),
       ('VP', 'Vice President', true, true),
+      ('SENIOR_DIRECTOR', 'Senior Director', true, true),
       ('DIRECTOR', 'Director', true, true),
+      ('SENIOR_MANAGER', 'Senior Manager', true, true),
       ('PRIMARY_ADMIN', 'Company administrator', true, true),
       ('MANAGER', 'Manager', true, true),
       ('TEAM_LEAD', 'Team lead', true, true),
+      ('SENIOR_ENGINEER', 'Senior Engineer', true, true),
+      ('SENIOR_EMPLOYEE', 'Senior Employee', true, true),
+      ('ENGINEER', 'Engineer', true, true),
+      ('EMPLOYEE', 'Employee', true, true),
       ('INTERN', 'Intern', true, true)
     ON CONFLICT (name) DO NOTHING
   `);
-  await client.query(`UPDATE "${schema}".roles SET is_system = true, is_global = true WHERE name IN ('VP', 'DIRECTOR', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD', 'INTERN')`);
+  await client.query(`UPDATE "${schema}".roles SET is_system = true, is_global = true WHERE name IN ('CEO', 'CTO', 'CXO', 'EVP', 'SVP', 'VP', 'SENIOR_DIRECTOR', 'DIRECTOR', 'SENIOR_MANAGER', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD', 'SENIOR_ENGINEER', 'SENIOR_EMPLOYEE', 'ENGINEER', 'EMPLOYEE', 'INTERN')`);
   await client.query(`
     INSERT INTO "${schema}".roles (name, description, permissions, is_system, is_global, is_default)
     SELECT name, description, permissions, true, true, is_default FROM public.platform_roles
     ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, permissions = EXCLUDED.permissions, is_global = true, is_default = EXCLUDED.is_default
   `);
+  await ensureTenantOrganizationCatalog(schema, client);
+}
+
+export async function ensureTenantOrganizationCatalog(
+  schema: string,
+  client: PoolClient | typeof pool = pool
+): Promise<void> {
+  await ensurePlatformOrganizationCatalog(client);
+
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".departments ADD COLUMN IF NOT EXISTS global_id UUID`);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".departments ADD COLUMN IF NOT EXISTS is_global BOOLEAN NOT NULL DEFAULT false`);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".departments ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true`);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".teams ADD COLUMN IF NOT EXISTS global_id UUID`);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".teams ADD COLUMN IF NOT EXISTS is_global BOOLEAN NOT NULL DEFAULT false`);
+  await client.query(`ALTER TABLE IF EXISTS "${schema}".teams ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true`);
+  await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS departments_global_id_uidx ON "${schema}".departments (global_id) WHERE global_id IS NOT NULL`);
+  await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS teams_global_id_uidx ON "${schema}".teams (global_id) WHERE global_id IS NOT NULL`);
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS "${schema}".organization_catalog_sync (
+      id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id = TRUE),
+      version BIGINT NOT NULL DEFAULT 0,
+      synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  const currentVersion = await client.query<{ version: string }>(
+    'SELECT version::text AS version FROM public.platform_organization_catalog_state WHERE id = TRUE'
+  );
+  const tenantVersion = await client.query<{ version: string }>(
+    `SELECT version::text AS version FROM "${schema}".organization_catalog_sync WHERE id = TRUE`
+  );
+  if (currentVersion.rows[0]?.version === tenantVersion.rows[0]?.version) return;
+
+  await client.query(`
+    INSERT INTO "${schema}".departments (global_id, name, description, is_global, is_active)
+    SELECT id, name, description, true, is_active FROM public.platform_departments
+    ON CONFLICT (global_id) WHERE global_id IS NOT NULL DO UPDATE
+    SET name = EXCLUDED.name, description = EXCLUDED.description,
+        is_global = true, is_active = EXCLUDED.is_active
+  `);
+  await client.query(`
+    INSERT INTO "${schema}".teams (global_id, department_id, name, description, is_global, is_active)
+    SELECT platform_team.id, tenant_department.id, platform_team.name, platform_team.description,
+           true, platform_team.is_active AND tenant_department.is_active
+    FROM public.platform_teams platform_team
+    JOIN public.platform_departments platform_department ON platform_department.id = platform_team.department_id
+    JOIN "${schema}".departments tenant_department ON tenant_department.global_id = platform_department.id
+    ON CONFLICT (global_id) WHERE global_id IS NOT NULL DO UPDATE
+    SET department_id = EXCLUDED.department_id, name = EXCLUDED.name,
+        description = EXCLUDED.description, is_global = true, is_active = EXCLUDED.is_active
+  `);
+  await client.query(
+    `INSERT INTO "${schema}".organization_catalog_sync (id, version, synced_at)
+     VALUES (TRUE, $1, NOW())
+     ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, synced_at = NOW()`,
+    [currentVersion.rows[0]?.version || '1']
+  );
+}
+
+export async function ensurePlatformOrganizationCatalog(client: PoolClient | typeof pool = pool): Promise<void> {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS public.platform_departments (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      name VARCHAR(255) NOT NULL UNIQUE,
+      description TEXT,
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS public.platform_teams (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      department_id UUID NOT NULL REFERENCES public.platform_departments(id),
+      name VARCHAR(255) NOT NULL,
+      description TEXT,
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (department_id, name)
+    )
+  `);
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS public.platform_organization_catalog_state (
+      id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id = TRUE),
+      version BIGINT NOT NULL DEFAULT 1
+    )
+  `);
+  await client.query(`INSERT INTO public.platform_organization_catalog_state (id, version) VALUES (TRUE, 1) ON CONFLICT (id) DO NOTHING`);
+
 }
 
 export async function ensureTenantSessionTables(schema: string): Promise<void> {

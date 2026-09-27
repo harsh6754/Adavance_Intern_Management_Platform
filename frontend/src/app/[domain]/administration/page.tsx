@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { hasMinRole, hasPermission } from '@/lib/permissions';
+import { confirmAction, showMessage } from '@/lib/swal';
 
 const PERMISSION_GROUPS = {
   employeeManagement: {
@@ -132,7 +133,7 @@ export default function AdministrationPage({ params }: { params: { domain: strin
   };
 
   const deleteRole = async (role: CompanyRole) => {
-    if (role.is_global || !window.confirm(`Delete ${role.name}?`)) return;
+    if (role.is_global || !(await confirmAction(`Delete ${role.name}?`, { confirmText: 'Delete role' }))) return;
     try {
       await api.delete(`/${params.domain}/roles/${role.id}`);
       setRoleMessage('Role deleted successfully.');
@@ -184,9 +185,9 @@ export default function AdministrationPage({ params }: { params: { domain: strin
         permissions: selectedPermissions,
       });
       await loadUsers();
-      alert('Permissions updated successfully');
+      showMessage('Permissions updated successfully', 'success');
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to update permissions');
+      showMessage(error instanceof Error ? error.message : 'Failed to update permissions');
     }
   };
 

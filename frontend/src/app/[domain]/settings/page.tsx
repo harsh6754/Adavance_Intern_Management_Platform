@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
+import { showMessage } from '@/lib/swal';
 
 export default function SettingsPage({ params }: { params: { domain: string } }) {
   const { company } = useAuth();
@@ -25,7 +26,7 @@ export default function SettingsPage({ params }: { params: { domain: string } })
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to save');
+      showMessage(err instanceof Error ? err.message : 'Failed to save');
     }
   };
 

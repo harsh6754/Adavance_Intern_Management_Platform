@@ -17,18 +17,41 @@ import passwordRoutes from './routes/password';
 import onlineSessionRoutes from './routes/onlineSessions';
 import contentRoutes from './routes/content';
 import platformRoutes from './routes/platform';
+import { isRedisReady } from './redis';
 
 const app = express();
 const bodyLimit = process.env.EXPRESS_JSON_LIMIT || '25mb';
 
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || '*', credentials: true }));
+const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:3000')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(null, false);
+  },
+  credentials: true,
+}));
 app.use(morgan('dev'));
 app.use(express.json({ limit: bodyLimit }));
 app.use(express.urlencoded({ extended: true, limit: bodyLimit }));
 
+app.get('/', (_req, res) => {
+  res.json({ service: 'intern-dashboard-api', status: 'ok', health: '/health' });
+});
+
+app.get('/favicon.ico', (_req, res) => {
+  res.status(204).end();
+});
+
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'intern-dashboard-api' });
+  res.json({ status: 'ok', service: 'intern-dashboard-api', redis: isRedisReady() ? 'ready' : 'unavailable' });
 });
 
 app.use('/api/auth', authRoutes);

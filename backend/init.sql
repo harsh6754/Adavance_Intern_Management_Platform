@@ -35,9 +35,15 @@ CREATE TABLE IF NOT EXISTS platform_roles (
 );
 
 INSERT INTO platform_roles (name, description, is_default) VALUES
-    ('VP', 'Vice President', true), ('DIRECTOR', 'Director', false),
+    ('CEO', 'Chief Executive Officer', false), ('CTO', 'Chief Technology Officer', false),
+    ('CXO', 'Chief Experience Officer', false), ('EVP', 'Executive Vice President', false),
+    ('SVP', 'Senior Vice President', false), ('VP', 'Vice President', true),
+    ('SENIOR_DIRECTOR', 'Senior Director', false), ('DIRECTOR', 'Director', false),
+    ('SENIOR_MANAGER', 'Senior Manager', false),
     ('PRIMARY_ADMIN', 'Company administrator', false), ('MANAGER', 'Manager', false),
-    ('TEAM_LEAD', 'Team lead', false), ('INTERN', 'Intern', false)
+    ('TEAM_LEAD', 'Team lead', false), ('SENIOR_ENGINEER', 'Senior Engineer', false),
+    ('SENIOR_EMPLOYEE', 'Senior Employee', false), ('ENGINEER', 'Engineer', false),
+    ('EMPLOYEE', 'Employee', false), ('INTERN', 'Intern', false)
 ON CONFLICT (name) DO NOTHING;
 
 -- Company registration location lookups
@@ -205,6 +211,7 @@ BEGIN
             permissions JSONB DEFAULT '[]',
             department_id UUID,
             team_id UUID,
+            reports_to_user_id UUID,
             is_active BOOLEAN DEFAULT true,
             must_change_password BOOLEAN DEFAULT false,
             created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -223,9 +230,15 @@ BEGIN
             updated_at TIMESTAMPTZ DEFAULT NOW()
         )', p_schema_name);
     EXECUTE format('INSERT INTO %I.roles (name, description, is_system) VALUES
-        (''VP'', ''Vice President'', true), (''DIRECTOR'', ''Director'', true),
+        (''CEO'', ''Chief Executive Officer'', true), (''CTO'', ''Chief Technology Officer'', true),
+        (''CXO'', ''Chief Executive Officer'', true), (''EVP'', ''Executive Vice President'', true),
+        (''SVP'', ''Senior Vice President'', true), (''VP'', ''Vice President'', true),
+        (''SENIOR_DIRECTOR'', ''Senior Director'', true), (''DIRECTOR'', ''Director'', true),
+        (''SENIOR_MANAGER'', ''Senior Manager'', true),
         (''PRIMARY_ADMIN'', ''Company administrator'', true), (''MANAGER'', ''Manager'', true),
-        (''TEAM_LEAD'', ''Team lead'', true), (''INTERN'', ''Intern'', true)
+        (''TEAM_LEAD'', ''Team lead'', true), (''SENIOR_ENGINEER'', ''Senior Engineer'', true),
+        (''SENIOR_EMPLOYEE'', ''Senior Employee'', true), (''ENGINEER'', ''Engineer'', true),
+        (''EMPLOYEE'', ''Employee'', true), (''INTERN'', ''Intern'', true)
         ON CONFLICT (name) DO NOTHING', p_schema_name);
     EXECUTE format('ALTER TABLE IF EXISTS %I.users ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT ''[]''', p_schema_name);
 

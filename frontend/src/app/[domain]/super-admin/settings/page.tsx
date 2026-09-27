@@ -137,6 +137,7 @@ export default function PlatformSettingsPage({ params }: { params: { domain: str
             </SACard>
           </div>
         )}
+
       </SAPage>
     </DashboardLayout>
   );

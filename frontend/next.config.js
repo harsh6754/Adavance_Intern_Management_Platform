@@ -1,10 +1,13 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = {
+const { PHASE_DEVELOPMENT_SERVER } = require('next/constants');
+
+const nextConfig = (phase) => ({
   reactStrictMode: true,
+  distDir: phase === PHASE_DEVELOPMENT_SERVER ? '.next-dev' : '.next',
   experimental: {
     optimizePackageImports: ['lucide-react'],
   },
-};
+});
 
 module.exports = nextConfig;
 

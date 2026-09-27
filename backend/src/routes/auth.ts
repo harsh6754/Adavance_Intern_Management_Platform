@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { ensureTenantUserPermissions, query, queryOne, tenantTable } from '../db';
 import { comparePassword } from '../utils/password';
 import { Company, JwtPayload } from '../types';
+import { getRedisJson, setRedisJson } from '../redis';
 
 const router = Router();
 
@@ -39,9 +40,15 @@ const defaultCompanyAdminPermissions = [
 
 router.get('/companies', async (_req: Request, res: Response) => {
   try {
+    const cachedCompanies = await getRedisJson<Pick<Company, 'id' | 'name' | 'domain' | 'company_code' | 'logo_url' | 'status'>[]>('auth:active-companies');
+    if (cachedCompanies) {
+      res.json(cachedCompanies);
+      return;
+    }
     const companies = await query<Pick<Company, 'id' | 'name' | 'domain' | 'company_code' | 'logo_url' | 'status'>>(
       `SELECT id, name, domain, company_code, logo_url, status FROM companies WHERE status = 'ACTIVE' ORDER BY name`
     );
+    await setRedisJson('auth:active-companies', companies, 60);
     res.json(companies);
   } catch (err) {
     console.error(err);

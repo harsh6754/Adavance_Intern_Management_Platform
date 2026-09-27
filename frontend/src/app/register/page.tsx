@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useToast } from '@/components/Toast';
@@ -154,6 +154,47 @@ export default function RegisterPage() {
   const [countryId, setCountryId] = useState('');
   const [stateId, setStateId] = useState('');
   const [cityId, setCityId] = useState('');
+  const panelScrollTimers = useRef(new Map<HTMLElement, ReturnType<typeof setTimeout>>());
+
+  const handlePanelScroll = (event: React.UIEvent<HTMLElement>) => {
+    const panel = event.currentTarget;
+    panel.classList.add('is-scrolling');
+    const activeTimer = panelScrollTimers.current.get(panel);
+    if (activeTimer) clearTimeout(activeTimer);
+
+    const timer = setTimeout(() => {
+      panel.classList.remove('is-scrolling');
+      panelScrollTimers.current.delete(panel);
+    }, 700);
+    panelScrollTimers.current.set(panel, timer);
+  };
+
+  useEffect(() => {
+    const root = document.documentElement;
+    let documentScrollTimer: ReturnType<typeof setTimeout> | null = null;
+    root.classList.add('registration-scroll-ready');
+
+    const handleDocumentScroll = () => {
+      root.classList.add('is-scrolling');
+      if (documentScrollTimer) clearTimeout(documentScrollTimer);
+      documentScrollTimer = setTimeout(() => {
+        root.classList.remove('is-scrolling');
+        documentScrollTimer = null;
+      }, 700);
+    };
+
+    window.addEventListener('scroll', handleDocumentScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleDocumentScroll);
+      if (documentScrollTimer) clearTimeout(documentScrollTimer);
+      root.classList.remove('registration-scroll-ready', 'is-scrolling');
+      panelScrollTimers.current.forEach((timer, panel) => {
+        clearTimeout(timer);
+        panel.classList.remove('is-scrolling');
+      });
+      panelScrollTimers.current.clear();
+    };
+  }, []);
 
   const set = useCallback((k: keyof FormState, v: string) =>
     setForm(f => ({ ...f, [k]: v })), []);
@@ -293,7 +334,7 @@ export default function RegisterPage() {
   return (
     <div className="reg-shell">
       {/* LEFT PANEL */}
-      <aside className="reg-left">
+      <aside className="reg-left" onScroll={handlePanelScroll}>
         <div className="reg-brand">
           <Building2 size={18} />
           <span>nexora</span>
@@ -310,7 +351,6 @@ export default function RegisterPage() {
                   {i < step ? <Check size={10} /> : <span>{i + 1}</span>}
                 </div>
                 <span className="reg-step-label">{label}</span>
-                {i < STEPS.length - 1 && <div className="reg-step-connector" />}
               </div>
             ))}
           </nav>
@@ -319,11 +359,15 @@ export default function RegisterPage() {
         <div className="reg-left-footer">
           <span className="reg-pill"><ShieldCheck size={11} /> Secure &amp; Encrypted</span>
           <span className="reg-pill"><CheckCircle2 size={11} /> Verified Onboarding</span>
+          <Link href="/login" className="reg-sidebar-login">
+            <span>Already registered?</span>
+            <span>Sign in <ArrowRight size={13} /></span>
+          </Link>
         </div>
       </aside>
 
       {/* RIGHT PANEL */}
-      <main className="reg-right">
+      <main className="reg-right" onScroll={handlePanelScroll}>
         <div className="reg-right-inner">
           {/* progress */}
           <div className="reg-progress-track">
@@ -368,9 +412,6 @@ export default function RegisterPage() {
             )}
           </div>
 
-          <p className="reg-login-link">
-            Already registered? <Link href="/login">Sign in</Link>
-          </p>
         </div>
       </main>
     </div>

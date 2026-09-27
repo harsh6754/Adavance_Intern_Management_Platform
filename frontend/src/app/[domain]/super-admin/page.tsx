@@ -6,6 +6,7 @@ import { DashboardLayout } from '@/components/DashboardLayout';
 import { DashboardBarChart, DashboardLineChart, DashboardPieChart } from '@/components/ChartWidgets';
 import { SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton } from '@/components/SuperAdminShell';
 import { useAuth, useApi } from '@/lib/auth-context';
+import { confirmAction } from '@/lib/swal';
 import {
   Building2, Users, GraduationCap, TrendingUp, Clock, ShieldCheck,
   CheckCircle2, XCircle, PauseCircle, ArrowRight,
@@ -247,7 +248,7 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
                         Review <ArrowRight size={11} />
                       </a>
                       <button style={{ marginLeft: 8 }} className="sa-btn red sm" onClick={async () => {
-                        if (!confirm(`Delete company "${co.name}" and all tenant data? This cannot be undone.`)) return;
+                        if (!(await confirmAction(`Delete company "${co.name}" and all tenant data? This cannot be undone.`, { confirmText: 'Delete company' }))) return;
                         try {
                           await api.delete(`/company/${co.id}`);
                           setActionMsg('Company deleted');

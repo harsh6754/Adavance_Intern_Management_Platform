@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
+import { confirmAction } from '@/lib/swal';
 import {
   Video, Plus, X, Check, Clock, Users, Calendar,
   AlertTriangle, CheckCircle2, PlayCircle, XCircle,
@@ -513,7 +514,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
 
   /* cancel */
   const handleCancel = async (id: string) => {
-    if (!confirm('Cancel this session? Participants will be notified.')) return;
+    if (!(await confirmAction('Cancel this session? Participants will be notified.', { confirmText: 'Cancel session' }))) return;
     try {
       await api.post(`/${params.domain}/sessions/${id}/cancel`, {});
       setMsg('Session cancelled.');
@@ -523,7 +524,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
 
   /* delete */
   const handleDelete = async (id: string) => {
-    if (!confirm('Delete this draft session?')) return;
+    if (!(await confirmAction('Delete this draft session?', { confirmText: 'Delete draft' }))) return;
     try {
       await api.delete(`/${params.domain}/sessions/${id}`);
       setMsg('Session deleted.');

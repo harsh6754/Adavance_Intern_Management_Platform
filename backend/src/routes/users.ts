@@ -6,7 +6,9 @@ import { buildEmployeeId } from '../utils/tenant';
 import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireSameTenant } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
-import { saveEmployeeReportingAssignment } from '../utils/hierarchy';
+import { ensureReportingHierarchy, roleLevel, roleRequirements } from '../utils/hierarchy';
+import { sendAccountCredentialsEmail } from '../utils/email';
+import { buildPortalUrl } from '../utils/tenant';
 
 const router = Router({ mergeParams: true });
 
@@ -79,15 +81,14 @@ function canManageAccountStatus(req: Request): boolean {
 }
 
 const userSchema = Joi.object({
-  email: Joi.string().email().required(),
+  email: Joi.string().trim().email().lowercase().required(),
   firstName: Joi.string().required(),
   lastName: Joi.string().required(),
   role: Joi.string().trim().pattern(/^[A-Za-z][A-Za-z0-9 _-]{1,48}$/).required(),
   permissions: Joi.array().items(Joi.string().valid(...permissions)).default([]),
   departmentId: Joi.string().uuid().allow(null),
   teamId: Joi.string().uuid().allow(null),
-  vpUserId: Joi.string().uuid().allow(null),
-  directorUserId: Joi.string().uuid().allow(null),
+  reportsToUserId: Joi.string().uuid().allow(null),
   password: Joi.string().min(8),
 });
 
@@ -97,17 +98,24 @@ router.use('/:domain/roles', authenticate, resolveTenant, requireSameTenant);
 router.get('/:domain/users', authenticate, resolveTenant, requireSameTenant, async (req: Request, res: Response) => {
   try {
     const role = req.user?.role;
-    const canViewEmployees = ['MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(role || '') || req.user?.permissions?.some((permission) => ['MANAGE_USERS', 'VIEW_EMPLOYEES'].includes(permission));
+    const canViewEmployees = ['TEAM_LEAD', 'MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(role || '') || req.user?.permissions?.some((permission) => ['MANAGE_USERS', 'VIEW_EMPLOYEES'].includes(permission));
     if (!canViewEmployees) {
       res.status(403).json({ error: 'Employee viewing permission required' });
       return;
     }
     const schema = req.tenantSchema!;
+    await ensureReportingHierarchy(schema);
     const users = await query(
-      `SELECT id, email, first_name, last_name, role, employee_id, permissions, department_id, team_id, is_active, created_at
-       FROM ${tenantTable(schema, 'users')}
-       WHERE role != 'INTERN'
-       ORDER BY created_at DESC`
+      `SELECT u.id, u.email, u.first_name, u.last_name, u.role, u.employee_id, u.permissions,
+              u.department_id, u.team_id, u.reports_to_user_id, u.is_active, u.created_at,
+              department.name AS department_name, team.name AS team_name,
+              manager.first_name || ' ' || manager.last_name AS reports_to_name
+       FROM ${tenantTable(schema, 'users')} u
+       LEFT JOIN ${tenantTable(schema, 'departments')} department ON department.id = u.department_id
+       LEFT JOIN ${tenantTable(schema, 'teams')} team ON team.id = u.team_id
+       LEFT JOIN ${tenantTable(schema, 'users')} manager ON manager.id = u.reports_to_user_id
+       WHERE u.role != 'INTERN'
+       ORDER BY u.created_at DESC`
     );
     res.json(users);
   } catch (err) {
@@ -236,11 +244,57 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
     }
 
     const schema = req.tenantSchema!;
+    await ensureReportingHierarchy(schema);
     const companyCode = req.user!.companyCode;
     const roleExists = await queryOne<{ name: string }>(`SELECT name FROM ${tenantTable(schema, 'roles')} WHERE name = $1`, [value.role.toUpperCase()]);
     if (!roleExists) {
       res.status(400).json({ error: 'Selected role does not exist for this company' });
       return;
+    }
+    const requirements = roleRequirements(value.role);
+    if (requirements.department && !value.departmentId) {
+      res.status(400).json({ error: 'Department is required for this role.' });
+      return;
+    }
+    if (requirements.team && !value.teamId) {
+      res.status(400).json({ error: 'Team is required for this role.' });
+      return;
+    }
+    if (requirements.reportsTo && !value.reportsToUserId) {
+      res.status(400).json({ error: 'Reports To is required for this role.' });
+      return;
+    }
+    if (value.departmentId) {
+      const department = await queryOne<{ id: string }>(
+        `SELECT id FROM ${tenantTable(schema, 'departments')} WHERE id = $1 AND is_active = true`,
+        [value.departmentId]
+      );
+      if (!department) {
+        res.status(400).json({ error: 'Select an active department in this company.' });
+        return;
+      }
+    }
+    if (value.teamId) {
+      const team = await queryOne<{ id: string; department_id: string }>(
+        `SELECT id, department_id FROM ${tenantTable(schema, 'teams')} WHERE id = $1 AND is_active = true`,
+        [value.teamId]
+      );
+      if (!team || team.department_id !== value.departmentId) {
+        res.status(400).json({ error: 'Select a team that belongs to the chosen department.' });
+        return;
+      }
+    }
+    if (value.reportsToUserId) {
+      const supervisor = await queryOne<{ id: string; role: string }>(
+        `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
+        [value.reportsToUserId]
+      );
+      const employeeLevel = roleLevel(value.role);
+      const supervisorLevel = supervisor ? roleLevel(supervisor.role) : null;
+      if (!supervisor || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || (employeeLevel !== null && supervisorLevel !== null && supervisorLevel <= employeeLevel)) {
+        res.status(400).json({ error: 'Select an active employee with a more senior role as the direct manager.' });
+        return;
+      }
     }
     const tempPassword = value.password || generateTempPassword();
     const passwordHash = await hashPassword(tempPassword);
@@ -253,8 +307,8 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
 
     const user = await queryOne(
       `INSERT INTO ${tenantTable(schema, 'users')}
-       (email, password_hash, first_name, last_name, role, employee_id, permissions, department_id, team_id, must_change_password)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, email, first_name, last_name, role, employee_id, permissions`,
+      (email, password_hash, first_name, last_name, role, employee_id, permissions, department_id, team_id, reports_to_user_id, must_change_password)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, email, first_name, last_name, role, employee_id, permissions, department_id, team_id, reports_to_user_id`,
       [
         value.email,
         passwordHash,
@@ -263,16 +317,12 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
         value.role.toUpperCase(),
         employeeId,
         JSON.stringify(value.permissions),
-        value.departmentId,
-        value.teamId,
+        value.departmentId || null,
+        value.teamId || null,
+        value.reportsToUserId || null,
         !value.password,
       ]
     );
-
-    await saveEmployeeReportingAssignment(schema, user!.id as string, {
-      vpUserId: value.vpUserId || null,
-      directorUserId: value.directorUserId || null,
-    });
 
     await logAudit(null, schema, {
       userId: req.user!.userId,
@@ -281,9 +331,27 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
       entityId: user!.id as string,
     });
 
+    let emailSent = false;
+    try {
+      await sendAccountCredentialsEmail({
+        companyName: req.company?.name || req.params.domain,
+        companyDomain: req.params.domain,
+        recipientName: `${value.firstName} ${value.lastName}`,
+        recipientEmail: value.email,
+        accountType: 'Employee',
+        role: value.role.toUpperCase(),
+        loginId: employeeId,
+        password: tempPassword,
+        portalUrl: buildPortalUrl(process.env.PORTAL_BASE_URL || 'http://localhost:3000', req.params.domain),
+      });
+      emailSent = true;
+    } catch (emailError) {
+      console.error(`Failed to send employee credentials email to ${value.email}:`, emailError);
+    }
+
     res.status(201).json({
       user,
-      credentials: value.password ? undefined : { temporaryPassword: tempPassword, employeeId },
+      credentials: { temporaryPassword: tempPassword, employeeId, emailSent },
     });
   } catch (err: unknown) {
     if ((err as { code?: string }).code === '23505') {

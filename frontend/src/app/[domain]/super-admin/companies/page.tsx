@@ -11,6 +11,7 @@ import DocumentVerificationModal, {
   type ScanResult,
 } from '@/components/DocumentVerificationModal';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { confirmAction } from '@/lib/swal';
 import {
   Building2, Users, CheckCircle2, AlertCircle,
   FileText, Shield, RefreshCw, Eye,
@@ -339,7 +340,7 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
 
                           <button style={{ marginLeft: 8 }} className="sa-btn red sm" onClick={async (e) => {
                             e.stopPropagation();
-                            if (!confirm(`Delete company "${co.name}" and all tenant data? This cannot be undone.`)) return;
+                            if (!(await confirmAction(`Delete company "${co.name}" and all tenant data? This cannot be undone.`, { confirmText: 'Delete company' }))) return;
                             try {
                               await api.delete(`/company/${co.id}`);
                               setMsg('Company deleted');

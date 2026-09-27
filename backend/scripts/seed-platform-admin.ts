@@ -7,7 +7,7 @@ dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
 
 async function run() {
   const domain = 'platform';
-  const companyName = 'Platform Admin';
+  const companyName = 'Platform Admin'; 
   const companyCode = 'PLATFORM';
   const schemaName = 'tenant_platform';
   const email = 'platform@admin.local';

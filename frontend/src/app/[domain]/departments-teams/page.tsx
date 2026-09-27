@@ -4,10 +4,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { hasMinRole, hasPermission } from '@/lib/permissions';
-import { Building2, Users, Plus, Network } from 'lucide-react';
+import { confirmAction } from '@/lib/swal';
+import { Building2, Users, Plus, Network, Pencil, Trash2, LockKeyhole } from 'lucide-react';
 
-interface Department { id: string; name: string; description?: string | null; head_name?: string | null; }
-interface Team { id: string; name: string; description?: string | null; department_id: string; department_name?: string; lead_name?: string | null; }
+interface Department { id: string; name: string; description?: string | null; head_name?: string | null; is_global: boolean; }
+interface Team { id: string; name: string; description?: string | null; department_id: string; department_name?: string; lead_name?: string | null; is_global: boolean; }
 interface UserOption { id: string; first_name: string; last_name: string; role: string; }
 
 export default function DepartmentsTeamsPage({ params }: { params: { domain: string } }) {
@@ -22,6 +23,8 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
   const [users, setUsers] = useState<UserOption[]>([]);
   const [departmentForm, setDepartmentForm] = useState({ name: '', description: '', headUserId: '' });
   const [teamForm, setTeamForm] = useState({ name: '', departmentId: '', leadUserId: '', description: '' });
+  const [editingDepartmentId, setEditingDepartmentId] = useState<string | null>(null);
+  const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,19 +46,19 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
 
   useEffect(() => { loadData(); }, [params.domain]);
 
-  const handleCreateDepartment = async (e: React.FormEvent) => {
+  const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setMessage(null);
     setError(null);
     try {
-      await apiClient.post(`/${params.domain}/departments`, {
-        ...departmentForm,
-        headUserId: departmentForm.headUserId || null,
-      });
+      const body = { ...departmentForm, headUserId: departmentForm.headUserId || null };
+      if (editingDepartmentId) await apiClient.put(`/${params.domain}/departments/${editingDepartmentId}`, body);
+      else await apiClient.post(`/${params.domain}/departments`, body);
       setDepartmentForm({ name: '', description: '', headUserId: '' });
+      setEditingDepartmentId(null);
       await loadData();
-      setMessage('Department created successfully.');
+      setMessage(editingDepartmentId ? 'Department updated successfully.' : 'Department created successfully.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create department');
     } finally {
@@ -63,24 +66,38 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
     }
   };
 
-  const handleCreateTeam = async (e: React.FormEvent) => {
+  const handleSaveTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setMessage(null);
     setError(null);
     try {
-      await apiClient.post(`/${params.domain}/teams`, {
-        ...teamForm,
-        leadUserId: teamForm.leadUserId || null,
-      });
+      const body = { ...teamForm, leadUserId: teamForm.leadUserId || null };
+      if (editingTeamId) await apiClient.put(`/${params.domain}/teams/${editingTeamId}`, body);
+      else await apiClient.post(`/${params.domain}/teams`, body);
       setTeamForm({ name: '', departmentId: '', leadUserId: '', description: '' });
+      setEditingTeamId(null);
       await loadData();
-      setMessage('Team created successfully.');
+      setMessage(editingTeamId ? 'Team updated successfully.' : 'Team created successfully.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create team');
     } finally {
       setLoading(false);
     }
+  };
+
+  const deleteDepartment = async (department: Department) => {
+    if (!(await confirmAction(`Delete ${department.name}?`, { confirmText: 'Delete department' }))) return;
+    setError(null); setMessage(null);
+    try { await apiClient.delete(`/${params.domain}/departments/${department.id}`); await loadData(); setMessage('Department deleted.'); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Failed to delete department'); }
+  };
+
+  const deleteTeam = async (team: Team) => {
+    if (!(await confirmAction(`Delete ${team.name}?`, { confirmText: 'Delete team' }))) return;
+    setError(null); setMessage(null);
+    try { await apiClient.delete(`/${params.domain}/teams/${team.id}`); await loadData(); setMessage('Team deleted.'); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Failed to delete team'); }
   };
 
   const canAccess = useMemo(() => canManageDepartments || canManageTeams, [canManageDepartments, canManageTeams]);
@@ -112,8 +129,8 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
 
       <div className="grid gap-6 xl:grid-cols-2">
         {canManageDepartments && (
-          <form onSubmit={handleCreateDepartment} className="card space-y-4">
-            <div className="flex items-center gap-3"><div className="rounded-xl bg-blue-50 p-2.5 text-blue-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create Department</h3><p className="text-xs text-slate-500">Define a new area of responsibility.</p></div></div>
+          <form onSubmit={handleSaveDepartment} className="card space-y-4">
+            <div className="flex items-center gap-3"><div className="rounded-xl bg-blue-50 p-2.5 text-blue-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">{editingDepartmentId ? 'Edit Department' : 'Create Department'}</h3><p className="text-xs text-slate-500">{editingDepartmentId ? 'Update a company-owned department.' : 'Define a company-only area of responsibility.'}</p></div></div>
             <input className="input-field" placeholder="Department name" value={departmentForm.name} onChange={(e) => setDepartmentForm({ ...departmentForm, name: e.target.value })} required />
             <textarea className="input-field" rows={3} placeholder="Description" value={departmentForm.description} onChange={(e) => setDepartmentForm({ ...departmentForm, description: e.target.value })} />
             <select className="input-field" value={departmentForm.headUserId} onChange={(e) => setDepartmentForm({ ...departmentForm, headUserId: e.target.value })}>
@@ -122,13 +139,13 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
                 <option key={user.id} value={user.id}>{user.first_name} {user.last_name} ({user.role})</option>
               ))}
             </select>
-            <button type="submit" className="btn-primary" disabled={loading}>{loading ? 'Creating...' : 'Create Department'}</button>
+            <div className="flex gap-2"><button type="submit" className="btn-primary" disabled={loading}>{loading ? 'Saving...' : editingDepartmentId ? 'Save Department' : 'Create Department'}</button>{editingDepartmentId && <button type="button" className="btn-secondary" onClick={() => { setEditingDepartmentId(null); setDepartmentForm({ name: '', description: '', headUserId: '' }); }}>Cancel</button>}</div>
           </form>
         )}
 
         {canManageTeams && (
-          <form onSubmit={handleCreateTeam} className="card space-y-4">
-            <div className="flex items-center gap-3"><div className="rounded-xl bg-emerald-50 p-2.5 text-emerald-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create Team</h3><p className="text-xs text-slate-500">Place a focused group inside a department.</p></div></div>
+          <form onSubmit={handleSaveTeam} className="card space-y-4">
+            <div className="flex items-center gap-3"><div className="rounded-xl bg-emerald-50 p-2.5 text-emerald-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">{editingTeamId ? 'Edit Team' : 'Create Team'}</h3><p className="text-xs text-slate-500">{editingTeamId ? 'Update a company-owned team.' : 'Place a company-only group inside a department.'}</p></div></div>
             <input className="input-field" placeholder="Team name" value={teamForm.name} onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })} required />
             <select className="input-field" value={teamForm.departmentId} onChange={(e) => setTeamForm({ ...teamForm, departmentId: e.target.value })} required>
               <option value="">Select department</option>
@@ -143,7 +160,7 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
               ))}
             </select>
             <textarea className="input-field" rows={3} placeholder="Description" value={teamForm.description} onChange={(e) => setTeamForm({ ...teamForm, description: e.target.value })} />
-            <button type="submit" className="btn-primary" disabled={loading}>{loading ? 'Creating...' : 'Create Team'}</button>
+            <div className="flex gap-2"><button type="submit" className="btn-primary" disabled={loading}>{loading ? 'Saving...' : editingTeamId ? 'Save Team' : 'Create Team'}</button>{editingTeamId && <button type="button" className="btn-secondary" onClick={() => { setEditingTeamId(null); setTeamForm({ name: '', departmentId: '', leadUserId: '', description: '' }); }}>Cancel</button>}</div>
           </form>
         )}
       </div>
@@ -155,7 +172,7 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
             <div className="space-y-3">
               {departments.map((department) => (
                 <div key={department.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition hover:border-blue-200 hover:bg-blue-50/30">
-                  <p className="font-semibold text-slate-800">{department.name}</p>
+                  <div className="flex items-center justify-between gap-2"><p className="font-semibold text-slate-800">{department.name}</p>{department.is_global ? <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-700"><LockKeyhole size={12} />Platform default</span> : <div className="flex gap-1"><button aria-label={`Edit ${department.name}`} title="Edit department" className="btn-secondary px-2 py-1" onClick={() => { setEditingDepartmentId(department.id); setDepartmentForm({ name: department.name, description: department.description || '', headUserId: '' }); }}><Pencil size={13} /></button><button aria-label={`Delete ${department.name}`} title="Delete department" className="btn-secondary px-2 py-1 text-red-600" onClick={() => deleteDepartment(department)}><Trash2 size={13} /></button></div>}</div>
                   {department.description && <p className="text-sm text-slate-600">{department.description}</p>}
                   {department.head_name && <p className="text-xs text-slate-500">Head: {department.head_name}</p>}
                 </div>
@@ -170,7 +187,7 @@ export default function DepartmentsTeamsPage({ params }: { params: { domain: str
             <div className="space-y-3">
               {teams.map((team) => (
                 <div key={team.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition hover:border-emerald-200 hover:bg-emerald-50/30">
-                  <p className="font-semibold text-slate-800">{team.name}</p>
+                  <div className="flex items-center justify-between gap-2"><p className="font-semibold text-slate-800">{team.name}</p>{team.is_global ? <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-700"><LockKeyhole size={12} />Platform default</span> : <div className="flex gap-1"><button aria-label={`Edit ${team.name}`} title="Edit team" className="btn-secondary px-2 py-1" onClick={() => { setEditingTeamId(team.id); setTeamForm({ name: team.name, departmentId: team.department_id, leadUserId: '', description: team.description || '' }); }}><Pencil size={13} /></button><button aria-label={`Delete ${team.name}`} title="Delete team" className="btn-secondary px-2 py-1 text-red-600" onClick={() => deleteTeam(team)}><Trash2 size={13} /></button></div>}</div>
                   <p className="text-sm text-slate-600">{team.department_name || 'Department'}{team.description ? ` • ${team.description}` : ''}</p>
                   {team.lead_name && <p className="text-xs text-slate-500">Lead: {team.lead_name}</p>}
                 </div>

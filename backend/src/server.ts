@@ -3,6 +3,7 @@ import { createServer } from 'http';
 import app from './app';
 import { pool, ensurePlatformCmsTables } from './db';
 import { initSocketServer } from './socket';
+import { closeRedis, connectRedis } from './redis';
 
 dotenv.config();
 
@@ -28,6 +29,7 @@ async function start() {
 
     await ensurePlatformCmsTables();
     console.log('Platform CMS tables are ready');
+    await connectRedis();
 
     const server = createServer(app);
     initSocketServer(server);
@@ -35,6 +37,14 @@ async function start() {
     server.listen(PORT, () => {
       console.log(`API server and socket server running on http://localhost:${PORT}`);
     });
+
+    const shutdown = async () => {
+      await closeRedis();
+      await pool.end();
+      server.close(() => process.exit(0));
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
   } catch (err) {
     console.error('Failed to start server:', err);
     process.exit(1);

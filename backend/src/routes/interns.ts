@@ -7,11 +7,13 @@ import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireMinRole, requireSameTenant } from '../middleware/rbac';
 import { requirePolicy } from '../middleware/abac';
 import { logAudit, createNotification } from '../services/audit';
-import { saveInternReportingAssignment, getInternReportingAssignment, getVisibleInternUserIds } from '../utils/hierarchy';
+import { ensureReportingHierarchy, roleLevel, saveReportingLine, getInternReportingAssignment, getVisibleInternUserIds } from '../utils/hierarchy';
+import { sendAccountCredentialsEmail } from '../utils/email';
 
 const router = Router({ mergeParams: true });
 
 const internSchema = Joi.object({
+  email: Joi.string().trim().email().lowercase().required(),
   firstName: Joi.string().required(),
   lastName: Joi.string().required(),
   teamId: Joi.string().uuid().required(),
@@ -20,10 +22,7 @@ const internSchema = Joi.object({
   startDate: Joi.date().iso(),
   endDate: Joi.date().iso(),
   skills: Joi.array().items(Joi.string()),
-  vpUserId: Joi.string().uuid().allow(null),
-  directorUserId: Joi.string().uuid().allow(null),
-  managerUserId: Joi.string().uuid().allow(null),
-  teamLeadUserId: Joi.string().uuid().allow(null),
+  reportsToUserId: Joi.string().uuid().required(),
   leaveConfig: Joi.array().items(
     Joi.object({
       code: Joi.string().required(),
@@ -86,30 +85,41 @@ router.get('/:domain/interns/me', async (req: Request, res: Response) => {
 
 router.patch('/:domain/interns/:id/assignments', async (req: Request, res: Response) => {
   try {
-    const schema = req.tenantSchema!;
-    const assignmentSchema = Joi.object({
-      vpUserId: Joi.string().uuid().allow(null),
-      directorUserId: Joi.string().uuid().allow(null),
-      managerUserId: Joi.string().uuid().allow(null),
-      teamLeadUserId: Joi.string().uuid().allow(null),
-    }).validate(req.body);
-
-    if (assignmentSchema.error) {
-      res.status(400).json({ error: assignmentSchema.error.details[0].message });
+    const canManageReporting = ['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(req.user?.role || '') ||
+      req.user?.permissions?.some((permission) => ['MANAGE_INTERNS', 'EDIT_INTERN'].includes(permission));
+    if (!canManageReporting) {
+      res.status(403).json({ error: 'Permission to manage intern reporting lines is required.' });
       return;
     }
 
-    const existingIntern = await queryOne<{ user_id: string }>(
+    const { error, value } = Joi.object({
+      reportsToUserId: Joi.string().uuid().required(),
+    }).validate(req.body);
+    if (error) {
+      res.status(400).json({ error: error.details[0].message });
+      return;
+    }
+
+    const schema = req.tenantSchema!;
+    const intern = await queryOne<{ user_id: string }>(
       `SELECT user_id FROM ${tenantTable(schema, 'interns')} WHERE id = $1`,
       [req.params.id]
     );
-
-    if (!existingIntern) {
+    if (!intern) {
       res.status(404).json({ error: 'Intern not found' });
       return;
     }
 
-    await saveInternReportingAssignment(schema, existingIntern.user_id, assignmentSchema.value);
+    const supervisor = await queryOne<{ id: string; role: string }>(
+      `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
+      [value.reportsToUserId]
+    );
+    if (!supervisor || supervisor.id === intern.user_id || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || (roleLevel(supervisor.role) !== null && roleLevel(supervisor.role)! <= roleLevel('INTERN')!)) {
+      res.status(400).json({ error: "Select an active employee with a more senior role as the intern's direct manager." });
+      return;
+    }
+
+    await saveReportingLine(schema, intern.user_id, supervisor.id);
     res.json({ message: 'Reporting hierarchy updated' });
   } catch (err) {
     console.error(err);
@@ -128,6 +138,28 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
     const schema = req.tenantSchema!;
     const companyCode = req.user!.companyCode;
     const domain = req.params.domain;
+    await ensureReportingHierarchy(schema);
+    const reportsToUserId = value.reportsToUserId;
+    const team = await queryOne<{ department_id: string }>(
+      `SELECT department_id FROM ${tenantTable(schema, 'teams')} WHERE id = $1 AND is_active = true`,
+      [value.teamId]
+    );
+    const department = await queryOne<{ id: string }>(
+      `SELECT id FROM ${tenantTable(schema, 'departments')} WHERE id = $1 AND is_active = true`,
+      [value.departmentId]
+    );
+    if (!department || !team || team.department_id !== value.departmentId) {
+      res.status(400).json({ error: 'Select an active team that belongs to the chosen department.' });
+      return;
+    }
+    const supervisor = reportsToUserId ? await queryOne<{ id: string; role: string }>(
+      `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
+      [reportsToUserId]
+    ) : null;
+    if (!supervisor || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || (roleLevel(supervisor.role) !== null && roleLevel(supervisor.role)! <= roleLevel('INTERN')!)) {
+      res.status(400).json({ error: "Select an active employee with a more senior role as the intern's direct manager." });
+      return;
+    }
     const tempPassword = generateTempPassword(12);
     const passwordHash = await hashPassword(tempPassword);
 
@@ -141,20 +173,19 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
       );
       const seq = seqResult.rows[0].last_number as number;
       const internId = buildInternId(companyCode, seq);
-      const placeholderEmail = `${internId.toLowerCase()}@${domain}.intern.local`;
-
       const userResult = await client.query(
         `INSERT INTO ${tenantTable(schema, 'users')}
-         (email, password_hash, first_name, last_name, role, intern_id, department_id, team_id, must_change_password)
-         VALUES ($1, $2, $3, $4, 'INTERN', $5, $6, $7, true) RETURNING *`,
+         (email, password_hash, first_name, last_name, role, intern_id, department_id, team_id, reports_to_user_id, must_change_password)
+         VALUES ($1, $2, $3, $4, 'INTERN', $5, $6, $7, $8, true) RETURNING *`,
         [
-          placeholderEmail,
+          value.email,
           passwordHash,
           value.firstName,
           value.lastName,
           internId,
           value.departmentId,
           value.teamId,
+          reportsToUserId,
         ]
       );
       const user = userResult.rows[0];
@@ -211,13 +242,6 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
         );
       }
 
-      await saveInternReportingAssignment(schema, user.id, {
-        vpUserId: value.vpUserId || null,
-        directorUserId: value.directorUserId || null,
-        managerUserId: value.managerUserId || null,
-        teamLeadUserId: value.teamLeadUserId || null,
-      });
-
       await logAudit(client, schema, {
         userId: req.user!.userId,
         action: 'INTERN_CREATED',
@@ -234,6 +258,24 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
       domain
     );
 
+    let emailSent = false;
+    try {
+      await sendAccountCredentialsEmail({
+        companyName: req.company?.name || domain,
+        companyDomain: domain,
+        recipientName: `${value.firstName} ${value.lastName}`,
+        recipientEmail: value.email,
+        accountType: 'Intern',
+        role: 'INTERN',
+        loginId: result.internId,
+        password: tempPassword,
+        portalUrl,
+      });
+      emailSent = true;
+    } catch (emailError) {
+      console.error(`Failed to send intern credentials email to ${value.email}:`, emailError);
+    }
+
     res.status(201).json({
       intern: result.intern,
       credentials: {
@@ -241,9 +283,14 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
         temporaryPassword: tempPassword,
         portalUrl,
         loginInstructions: `Select company "${domain}" and login with Intern ID: ${result.internId}`,
+        emailSent,
       },
     });
   } catch (err) {
+    if ((err as { code?: string }).code === '23505') {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
     console.error(err);
     res.status(500).json({ error: 'Failed to create intern' });
   }

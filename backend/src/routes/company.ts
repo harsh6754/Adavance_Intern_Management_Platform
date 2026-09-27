@@ -20,6 +20,7 @@ import {
 import { authenticate } from '../middleware/auth';
 import { requireMinRole, requirePlatformAdmin } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
+import { deleteRedisKey } from '../redis';
 import {
   sendCompanyRegistrationNotification,
   sendCompanyApprovalNotification,
@@ -553,7 +554,7 @@ router.patch('/:domain/status', authenticate, requirePlatformAdmin, async (req: 
     }
 
     const result = await withTransaction(async (client) => {
-      const company = (await client.query('SELECT id, schema_name, company_code FROM companies WHERE domain = $1', [domain])).rows[0];
+      const company = (await client.query('SELECT id, name, email, schema_name, company_code, status FROM companies WHERE domain = $1', [domain])).rows[0];
       if (!company) return { notFound: true } as any;
 
       const upper = String(status).toUpperCase();
@@ -572,14 +573,33 @@ router.patch('/:domain/status', authenticate, requirePlatformAdmin, async (req: 
       }
 
       const updated = await client.query('UPDATE companies SET status = $1, updated_at = NOW() WHERE domain = $2 RETURNING *', [upper, domain]);
-      return { company: updated.rows[0] };
+      return { company: updated.rows[0], previousStatus: company.status };
     });
 
     if ((result as any).notFound) {
       res.status(404).json({ error: 'Company not found' });
       return;
     }
-    res.json({ message: 'Status updated', company: (result as any).company });
+    await deleteRedisKey('auth:active-companies');
+    const updatedCompany = (result as any).company;
+    const previousStatus = String((result as any).previousStatus || '').toUpperCase();
+    if (updatedCompany?.email && previousStatus !== status) {
+      try {
+        if (status === 'ACTIVE' && previousStatus === 'PENDING') {
+          const portalUrl = buildPortalUrl(process.env.ADMIN_PORTAL_URL || 'http://localhost:3000', domain);
+          await sendCompanyApprovalNotification(updatedCompany.email, updatedCompany.name, portalUrl);
+        } else if (status === 'REJECTED' && previousStatus === 'PENDING') {
+          await sendCompanyRejectionNotification(
+            updatedCompany.email,
+            updatedCompany.name,
+            String(req.body?.reason || '').trim() || undefined
+          );
+        }
+      } catch (emailError) {
+        console.error('Error sending company status email:', emailError);
+      }
+    }
+    res.json({ message: 'Status updated', company: updatedCompany });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to update status' });
@@ -747,6 +767,8 @@ router.post('/:id/activate', authenticate, requirePlatformAdmin, async (req: Req
       return;
     }
 
+    await deleteRedisKey('auth:active-companies');
+
     const company = (result as any).company;
 
     // Send activation email using the company data fetched before transaction
@@ -818,6 +840,8 @@ router.post('/:id/deactivate', authenticate, requirePlatformAdmin, async (req: R
       res.status(404).json({ error: 'Company not found' });
       return;
     }
+
+    await deleteRedisKey('auth:active-companies');
 
     const company = (result as any).company;
 
@@ -1590,17 +1614,23 @@ router.post(
       }
 
       const schema = company.schema_name as string;
+      await ensureTenantUserPermissions(schema);
 
       await withTransaction(async (client) => {
         if (value.departments?.length) {
           for (const dept of value.departments) {
+            const existingDepartment = await client.query(
+              `SELECT id FROM "${schema}".departments WHERE LOWER(name) = LOWER($1) AND is_active = true LIMIT 1`,
+              [dept.name]
+            );
+            if (existingDepartment.rowCount) continue;
             const deptResult = await client.query(
-              `INSERT INTO "${schema}".departments (name, description) VALUES ($1, $2) RETURNING id`,
+              `INSERT INTO "${schema}".departments (name, description, is_global, is_active) VALUES ($1, $2, false, true) RETURNING id`,
               [dept.name, dept.description || null]
             );
             await client.query(
-              `INSERT INTO "${schema}".teams (name, department_id, description)
-               VALUES ($1, $2, $3)`,
+              `INSERT INTO "${schema}".teams (name, department_id, description, is_global, is_active)
+               VALUES ($1, $2, $3, false, true)`,
               [`${dept.name} Team`, deptResult.rows[0].id, `Default team for ${dept.name}`]
             );
           }

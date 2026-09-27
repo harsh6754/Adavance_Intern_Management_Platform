@@ -56,6 +56,13 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
   const [error, setError] = useState('');
   const [joinError, setJoinError] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
+  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [mediaError, setMediaError] = useState('');
+  const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [microphoneEnabled, setMicrophoneEnabled] = useState(true);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const socketRef = useRef<SocketClient | null>(null);
   const isHost = Boolean(user && session?.hostUserId && user.id === session.hostUserId);
   const channelName = useMemo(() => `online-session-${params.sessionId}`, [params.sessionId]);
@@ -125,9 +132,6 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       );
       setJoinResult(result);
       setJoined(true);
-      if (typeof window !== 'undefined' && result.meetingUrl) {
-        window.location.href = result.meetingUrl;
-      }
     } catch (err) {
       setJoinError(err instanceof Error ? err.message : 'Unable to join session.');
     } finally {
@@ -149,6 +153,15 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       const { io } = await import('socket.io-client');
       if (cancelled) return;
 
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        localStreamRef.current = stream;
+        if (localVideoRef.current) localVideoRef.current.srcObject = stream;
+        setMediaError('');
+      } catch {
+        setMediaError('Camera or microphone access was denied. You can still use chat and join without video.');
+      }
+
       const socket: SocketClient = io(socketBaseUrl, {
         transports: ['websocket'],
         auth: { token: token || undefined },
@@ -157,7 +170,61 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       const onConnect = () => {
         setSocketConnected(true);
         socket.emit('join-session', params.sessionId);
+        socket.emit('join-video', { sessionId: params.sessionId, userId: user.id });
       };
+
+      const createPeerConnection = async (peerUserId: string, initiator: boolean) => {
+        let peer = peerConnectionsRef.current.get(peerUserId);
+        if (peer) return peer;
+        peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+        peerConnectionsRef.current.set(peerUserId, peer);
+        localStreamRef.current?.getTracks().forEach((track) => peer?.addTrack(track, localStreamRef.current as MediaStream));
+        peer.ontrack = (event) => {
+          const stream = event.streams[0];
+          if (stream) setRemoteStreams((current) => ({ ...current, [peerUserId]: stream }));
+        };
+        peer.onicecandidate = (event) => {
+          if (event.candidate) socket.emit('video-ice-candidate', { targetUserId: peerUserId, candidate: event.candidate.toJSON() });
+        };
+        if (initiator) {
+          const offer = await peer.createOffer();
+          await peer.setLocalDescription(offer);
+          socket.emit('video-offer', { targetUserId: peerUserId, offer });
+        }
+        return peer;
+      };
+
+      socket.on('video-peers', async (payload: { peerIds: string[] }) => {
+        for (const peerId of payload.peerIds || []) await createPeerConnection(peerId, true);
+      });
+      socket.on('video-peer-joined', async (payload: { userId: string }) => {
+        if (payload.userId !== user.id) await createPeerConnection(payload.userId, true);
+      });
+      socket.on('video-offer', async (payload: { fromUserId: string; offer: RTCSessionDescriptionInit }) => {
+        const peer = await createPeerConnection(payload.fromUserId, false);
+        await peer.setRemoteDescription(new RTCSessionDescription(payload.offer));
+        const answer = await peer.createAnswer();
+        await peer.setLocalDescription(answer);
+        socket.emit('video-answer', { targetUserId: payload.fromUserId, answer });
+      });
+      socket.on('video-answer', async (payload: { fromUserId: string; answer: RTCSessionDescriptionInit }) => {
+        const peer = peerConnectionsRef.current.get(payload.fromUserId);
+        if (peer) await peer.setRemoteDescription(new RTCSessionDescription(payload.answer));
+      });
+      socket.on('video-ice-candidate', async (payload: { fromUserId: string; candidate: RTCIceCandidateInit }) => {
+        const peer = peerConnectionsRef.current.get(payload.fromUserId);
+        if (peer) await peer.addIceCandidate(new RTCIceCandidate(payload.candidate));
+      });
+      socket.on('video-peer-left', (payload: { userId: string }) => {
+        const peer = peerConnectionsRef.current.get(payload.userId);
+        peer?.close();
+        peerConnectionsRef.current.delete(payload.userId);
+        setRemoteStreams((current) => {
+          const next = { ...current };
+          delete next[payload.userId];
+          return next;
+        });
+      });
 
       const onSessionMessage = (payload: ChatMessage) => {
         setMessages((current) => [...current, payload]);
@@ -199,11 +266,31 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       }
       if (socketRef.current) {
         socketRef.current.emit('leave-session', params.sessionId);
+        socketRef.current.emit('leave-video', { sessionId: params.sessionId, userId: user.id });
         socketRef.current.disconnect();
         socketRef.current = null;
       }
+      peerConnectionsRef.current.forEach((peer) => peer.close());
+      peerConnectionsRef.current.clear();
+      localStreamRef.current?.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+      setRemoteStreams({});
     };
   }, [channelName, joined, params.domain, params.sessionId, session, socketBaseUrl, token, user]);
+
+  const toggleCamera = () => {
+    const track = localStreamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    setCameraEnabled(track.enabled);
+  };
+
+  const toggleMicrophone = () => {
+    const track = localStreamRef.current?.getAudioTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    setMicrophoneEnabled(track.enabled);
+  };
 
   const sendMessage = () => {
     if (!draft.trim() || !user) return;
@@ -297,6 +384,24 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
               </button>
             </div>
 
+            {mediaError && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{mediaError}</div>}
+
+            {joined && <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-900">
+                  <video ref={localVideoRef} autoPlay muted playsInline className="h-full w-full object-cover" />
+                  <span className="absolute bottom-2 left-2 rounded bg-black/60 px-2 py-1 text-xs text-white">You</span>
+                </div>
+                {Object.entries(remoteStreams).map(([peerId, stream]) => <RemoteVideo key={peerId} stream={stream} label="Participant" />)}
+                {Object.keys(remoteStreams).length === 0 && <div className="flex aspect-video items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-sm text-slate-500">Waiting for participants to join…</div>}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={toggleMicrophone} className="btn-secondary">{microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}</button>
+                <button type="button" onClick={toggleCamera} className="btn-secondary">{cameraEnabled ? 'Turn camera off' : 'Turn camera on'}</button>
+                <span className="text-xs text-slate-500">{socketConnected ? 'Video signaling connected' : 'Connecting video…'}</span>
+              </div>
+            </div>}
+
             <div className="rounded-xl border border-dashed border-brand-300 bg-brand-50 p-4 text-sm text-brand-800">
               <div className="font-semibold">{isHost ? 'Host controls' : 'Attendee view'}</div>
               <div className="mt-2">
@@ -368,4 +473,17 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       </div>
     </DashboardLayout>
   );
+}
+
+function RemoteVideo({ stream, label }: { stream: MediaStream; label: string }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream;
+    return () => {
+      if (videoRef.current) videoRef.current.srcObject = null;
+    };
+  }, [stream]);
+
+  return <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-900"><video ref={videoRef} autoPlay playsInline className="h-full w-full object-cover" /><span className="absolute bottom-2 left-2 rounded bg-black/60 px-2 py-1 text-xs text-white">{label}</span></div>;
 }

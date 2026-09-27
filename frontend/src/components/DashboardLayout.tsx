@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
   LayoutDashboard, Users, CheckSquare, Clock, Award, Settings, ShieldCheck,
-  LogOut, Building2, BarChart3, Bell, Video, Menu, X, Sparkles, Image, FileText, User,
+  LogOut, Building2, BarChart3, Bell, Video, Menu, X, Sparkles, Image, FileText, User, Mail, Network,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAuth } from '@/lib/auth-context';
@@ -17,6 +17,7 @@ type NavItem = {
   icon: typeof LayoutDashboard;
   minRole?: number;
   requiredPermission?: string | string[];
+  section?: string;
 };
 
 const tenantNavItems: NavItem[] = [
@@ -39,7 +40,9 @@ const tenantNavItems: NavItem[] = [
 const platformNavItems: NavItem[] = [
   { href: 'super-admin', label: 'Dashboard', icon: LayoutDashboard },
   { href: 'super-admin/companies', label: 'Companies', icon: Building2 },
-  { href: 'super-admin/roles', label: 'Administration', icon: ShieldCheck },
+  { href: 'super-admin/email-templates', label: 'Email Templates', icon: Mail, section: 'Administration' },
+  { href: 'super-admin/roles', label: 'Roles', icon: ShieldCheck, section: 'Administration' },
+  { href: 'super-admin/departments-teams', label: 'Departments & Teams', icon: Network, section: 'Administration' },
   { href: 'super-admin/employees', label: 'Employees', icon: Users },
   { href: 'super-admin/interns', label: 'Interns', icon: Users },
   { href: 'super-admin/analytics', label: 'Analytics', icon: BarChart3 },
@@ -134,27 +137,35 @@ export function DashboardLayout({ domain, children }: { domain: string; children
                 }
                 return true;
               })
-              .map(({ href, label, icon: Icon }) => {
+              .map((item, index) => {
+                const { href, label, icon: Icon } = item;
                 const path = `/${domain}/${href}`;
                 const isDashboardRoot = href === 'super-admin';
                 const active = isDashboardRoot
                   ? pathname === path
                   : pathname === path || pathname.startsWith(`${path}/`);
+                const showSection = item.section && item.section !== navItems[index - 1]?.section;
 
                 return (
-                  <Link
-                    key={href}
-                    href={path}
-                    className={clsx(
-                      'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition',
-                      active ? 'text-white' : 'text-slate-600 hover:bg-slate-100'
+                  <div key={href}>
+                    {showSection && (
+                      <p className="mb-1 mt-4 px-3 text-[0.68rem] font-semibold uppercase tracking-[0.14em] text-slate-400">
+                        {item.section}
+                      </p>
                     )}
-                    style={active ? { backgroundColor: primaryColor } : undefined}
-                    onClick={() => setMobileOpen(false)}
-                  >
-                    <Icon className="h-4 w-4" />
-                    {label}
-                  </Link>
+                    <Link
+                      href={path}
+                      className={clsx(
+                        'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition',
+                        active ? 'text-white' : 'text-slate-600 hover:bg-slate-100'
+                      )}
+                      style={active ? { backgroundColor: primaryColor } : undefined}
+                      onClick={() => setMobileOpen(false)}
+                    >
+                      <Icon className="h-4 w-4" />
+                      {label}
+                    </Link>
+                  </div>
                 );
               })}
           </nav>
