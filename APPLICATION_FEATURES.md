@@ -2068,4 +2068,55 @@ flowchart LR
 - Keep business modules separated by route and frontend page.
 - Keep authorization logic reusable through middleware and permission helpers.
 - Keep role definitions centralized for platform defaults and tenant ownership.
-- Keep user-facing documentation in this file as the product behavior reference.
+- Keep product behavior documented in this guide; see `TECHNOLOGY.md` for the stack, runtime, and setup reference.
+
+---
+
+# Feature Updates and Operational Workflows
+
+This section consolidates the application updates that were previously described in separate implementation notes. It is a product and behavior summary, not a claim that every manual QA checklist has been executed.
+
+## Company Registration, Document Review, and Status Emails
+
+- Company registration creates a pending company workspace, records submitted documents, prepares the tenant schema, and notifies platform administration.
+- Platform administrators review submitted documents, add review notes, and set document states to `UNDER_REVIEW`, `VERIFIED`, `REJECTED`, or `REUPLOAD_REQUESTED`. Document version history records submissions and reviews.
+- Document scanning/classification can provide OCR, structure, keyword, confidence, authenticity-risk, and image-quality signals. Results support human review; they do not replace an administrator's approval decision.
+- Required documents must be verified before the company can be activated.
+- Email notifications cover document verification, rejection/reupload requests, company activation, suspension/deactivation, and deletion. Rejection and company status emails can include the administrator's reason. Email delivery failures are logged and do not undo the underlying business operation.
+- Company status values include `PENDING`, `ACTIVE`, `REJECTED`, `SUSPENDED`, and `DEACTIVATED`.
+
+## Company Suspension and Reactivation
+
+1. A Platform Admin suspends a company. The company status changes to `SUSPENDED`, tenant users are marked inactive, and a status email is attempted.
+2. New sign-ins are rejected with a deactivation-specific response.
+3. Existing sessions are rejected when the next authentication/session-validation request checks the company and user status. This is not a remote logout that occurs without another request.
+4. Reactivation sets the company status to `ACTIVE` and attempts to enable tenant users, then sends an activation email.
+
+The current reactivation behavior enables all tenant users. Review that behavior if individual accounts can be disabled for reasons unrelated to company suspension, so those accounts are not inadvertently re-enabled.
+
+## Feedback
+
+- Company administrators create feedback forms targeted to selected roles or individual active recipients in their company.
+- Platform administrators manage company-targeted forms and review responses across companies.
+- Interns, employees, and company administrators see forms assigned to them; a form leaves a recipient's pending queue after submission.
+- Form definitions, assignments, responses, and audit events are stored centrally in PostgreSQL `public.feedback_*` tables.
+- The `CREATE_FEEDBACK_FORM` and `VIEW_FEEDBACK_RESPONSES` permissions control the related actions, with authorization enforced by the API.
+
+Key routes: `GET /api/feedback/assigned`, `POST /api/feedback/:assignmentId/submit`, `GET` and `POST /api/feedback/admin/forms`, `GET /api/feedback/admin/forms/:formId`, and `GET /api/feedback/targets`.
+
+## Login Analytics and Online Presence
+
+- Successful company and Platform Admin logins are recorded in centralized `public.login_activity` and `public.user_sessions` tables.
+- Authenticated clients send a heartbeat every 30 seconds. A session is counted online while its last activity is within the two-minute online window.
+- Platform administrators can view login totals, role and company breakdowns, recent sessions, geographic aggregates, and active users. Geography supports country, state, district, and city drill-downs with approximate map markers when coordinates are available.
+- Approximate GeoIP lookup is optional and applies only to public client IP addresses. Configure `GEOIP_API_URL` as an HTTPS provider URL containing `{ip}`; `GEOIP_API_TOKEN` is optional. `TRUST_PROXY_HOPS` must match the exact trusted reverse-proxy hop count when applicable.
+- Localhost and private network addresses cannot be geolocated. A provider's response shape, network access, rate limits, and proxy configuration can affect results. Raw IP display is disabled unless both `LOGIN_ANALYTICS_ALLOW_IP_VIEW=true` and `includeIp=true` are used by an authorized activity request.
+- Login rows recorded before GeoIP is configured are not backfilled. Browser GPS is not requested.
+
+Key routes: `GET /api/analytics/admin/overview`, `GET /api/analytics/admin/geo/country`, `GET /api/analytics/admin/geo/states`, `GET /api/analytics/admin/geo/states/:state/districts`, `GET /api/analytics/admin/geo/states/:state/cities`, `GET /api/analytics/admin/geo/districts/:district/cities`, `GET /api/analytics/admin/online-users`, and `POST /api/analytics/heartbeat`.
+
+## Verification and Testing Notes
+
+- Backend TypeScript compilation is available through `npm run build` in `backend`.
+- Frontend production compilation is available through `npm run build` in `frontend`.
+- The former implementation notes included manual QA checklists, some with unchecked items. Treat those as suggested test scenarios, not proof that end-to-end verification has passed.

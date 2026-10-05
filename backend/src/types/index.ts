@@ -29,6 +29,7 @@ export interface JwtPayload {
   email?: string;
   internId?: string;
   permissions?: string[];
+  sessionId?: string;
 }
 
 export interface Company {

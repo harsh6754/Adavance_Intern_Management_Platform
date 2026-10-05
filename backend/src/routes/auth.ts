@@ -5,6 +5,7 @@ import { ensureTenantUserPermissions, query, queryOne, tenantTable } from '../db
 import { comparePassword } from '../utils/password';
 import { Company, JwtPayload } from '../types';
 import { getOrSetRedisJson } from '../redis';
+import { trackLogin } from '../services/loginAnalytics';
 
 const router = Router();
 
@@ -36,6 +37,8 @@ const defaultCompanyAdminPermissions = [
   'START_ONLINE_SESSION',
   'JOIN_ONLINE_SESSION',
   'MANAGE_ONLINE_SESSION_PARTICIPANTS',
+  'CREATE_FEEDBACK_FORM',
+  'VIEW_FEEDBACK_RESPONSES',
 ];
 
 router.get('/companies', async (_req: Request, res: Response) => {
@@ -72,12 +75,16 @@ router.post('/admin-login', async (req: Request, res: Response) => {
       res.status(404).json({ error: 'Platform admin account not found' });
       return;
     }
+    if (company.status !== 'ACTIVE') {
+      res.status(403).json({ error: 'The platform administration account is not active' });
+      return;
+    }
 
     const schema = company.schema_name;
     await ensureTenantUserPermissions(schema);
 
     const user = await queryOne<Record<string, unknown>>(
-      `SELECT * FROM ${tenantTable(schema, 'users')} WHERE (email = $1 OR employee_id = $1) AND (role = 'PLATFORM_ADMIN' OR role = 'SUPER_ADMIN') AND is_active = true`,
+      `SELECT * FROM ${tenantTable(schema, 'users')} WHERE (email = $1 OR employee_id = $1) AND role = 'PLATFORM_ADMIN' AND is_active = true`,
       [loginId]
     );
 
@@ -92,6 +99,14 @@ router.post('/admin-login', async (req: Request, res: Response) => {
       return;
     }
 
+    const loginSessionId = await trackLogin(req, {
+      id: user.id as string,
+      role: 'PLATFORM_ADMIN',
+      firstName: String(user.first_name || ''),
+      lastName: String(user.last_name || ''),
+      email: typeof user.email === 'string' ? user.email : null,
+    }, company.id);
+
     const payload: JwtPayload = {
       userId: user.id as string,
       companyId: company.id,
@@ -99,6 +114,7 @@ router.post('/admin-login', async (req: Request, res: Response) => {
       companyCode: company.company_code,
       domain: company.domain,
       role: 'PLATFORM_ADMIN',
+      sessionId: loginSessionId || undefined,
       email: user.email as string | undefined,
       permissions: (user.permissions as string[] | null) ?? [],
     };
@@ -200,6 +216,14 @@ router.post('/login', async (req: Request, res: Response) => {
     const normalizedRole = String(user.role).toUpperCase() as JwtPayload['role'];
     const schema = company.schema_name;
 
+    const loginSessionId = await trackLogin(req, {
+      id: user.id as string,
+      role: normalizedRole,
+      firstName: String(user.first_name || ''),
+      lastName: String(user.last_name || ''),
+      email: typeof user.email === 'string' ? user.email : null,
+    }, company.id);
+
     if (normalizedRole === 'SUPER_ADMIN') {
       const currentPermissions = Array.isArray(user.permissions) ? user.permissions : [];
       const missingPermissions = defaultCompanyAdminPermissions.filter((permission) => !currentPermissions.includes(permission));
@@ -220,6 +244,7 @@ router.post('/login', async (req: Request, res: Response) => {
       companyCode: company.company_code,
       domain: company.domain,
       role: normalizedRole,
+      sessionId: loginSessionId || undefined,
       email: user.email as string | undefined,
       internId: user.intern_id as string | undefined,
       permissions: (user.permissions as string[] | null) ?? [],

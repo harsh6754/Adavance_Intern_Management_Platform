@@ -24,6 +24,129 @@ CREATE TABLE IF NOT EXISTS companies (
 CREATE INDEX IF NOT EXISTS idx_companies_domain ON companies(domain);
 CREATE INDEX IF NOT EXISTS idx_companies_code ON companies(company_code);
 
+CREATE TABLE IF NOT EXISTS public.maintenance_schedules (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    title VARCHAR(160) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    starts_at TIMESTAMPTZ NOT NULL,
+    ends_at TIMESTAMPTZ NOT NULL,
+    maintenance_type VARCHAR(20) NOT NULL CHECK (maintenance_type IN ('SCHEDULED', 'EMERGENCY')),
+    target_modules JSONB NOT NULL DEFAULT '["intern","employee","company_admin","platform_admin"]'::jsonb,
+    status VARCHAR(20) NOT NULL DEFAULT 'SCHEDULED' CHECK (status IN ('SCHEDULED', 'CANCELLED')),
+    created_by UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (ends_at > starts_at)
+);
+CREATE INDEX IF NOT EXISTS maintenance_schedules_window_idx
+    ON public.maintenance_schedules (starts_at, ends_at) WHERE status <> 'CANCELLED';
+
+CREATE TABLE IF NOT EXISTS public.maintenance_audit_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    maintenance_id UUID,
+    actor_id UUID NOT NULL,
+    action VARCHAR(30) NOT NULL,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS maintenance_audit_logs_created_idx
+    ON public.maintenance_audit_logs (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.feedback_forms (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    company_id UUID NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
+    title VARCHAR(180) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    questions JSONB NOT NULL,
+    created_by UUID NOT NULL,
+    created_by_role VARCHAR(40) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    is_active BOOLEAN NOT NULL DEFAULT true
+);
+CREATE INDEX IF NOT EXISTS feedback_forms_company_created_idx
+    ON public.feedback_forms (company_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.feedback_assignments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    form_id UUID NOT NULL REFERENCES public.feedback_forms(id) ON DELETE CASCADE,
+    company_id UUID NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL,
+    assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    response JSONB,
+    submitted_at TIMESTAMPTZ,
+    UNIQUE(form_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS feedback_assignments_user_pending_idx
+    ON public.feedback_assignments (user_id, company_id, submitted_at);
+CREATE INDEX IF NOT EXISTS feedback_assignments_form_idx
+    ON public.feedback_assignments (form_id, submitted_at);
+
+CREATE TABLE IF NOT EXISTS public.feedback_audit_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    form_id UUID,
+    company_id UUID,
+    actor_id UUID NOT NULL,
+    action VARCHAR(30) NOT NULL,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS feedback_audit_logs_company_created_idx
+    ON public.feedback_audit_logs (company_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.login_activity (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL,
+    user_name VARCHAR(201) NOT NULL DEFAULT 'Unknown user',
+    user_email VARCHAR(255),
+    company_id UUID NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
+    user_role VARCHAR(50) NOT NULL,
+    application_module VARCHAR(30) NOT NULL,
+    login_datetime TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ip_address INET,
+    country VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    state VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    district VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    city VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION,
+    device_type VARCHAR(30) NOT NULL DEFAULT 'Unknown',
+    browser VARCHAR(60) NOT NULL DEFAULT 'Unknown',
+    operating_system VARCHAR(60) NOT NULL DEFAULT 'Unknown',
+    session_id UUID NOT NULL UNIQUE,
+    login_status VARCHAR(20) NOT NULL DEFAULT 'SUCCESS',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS login_activity_user_time_idx ON public.login_activity (user_id, login_datetime DESC);
+CREATE INDEX IF NOT EXISTS login_activity_company_time_idx ON public.login_activity (company_id, login_datetime DESC);
+CREATE INDEX IF NOT EXISTS login_activity_geo_idx ON public.login_activity (state, district, city);
+CREATE INDEX IF NOT EXISTS login_activity_module_role_idx ON public.login_activity (application_module, user_role, login_datetime DESC);
+
+CREATE TABLE IF NOT EXISTS public.user_sessions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    session_id UUID NOT NULL UNIQUE,
+    user_id UUID NOT NULL,
+    company_id UUID NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
+    user_role VARCHAR(50) NOT NULL,
+    application_module VARCHAR(30) NOT NULL,
+    login_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_activity_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    logout_time TIMESTAMPTZ,
+    session_status VARCHAR(20) NOT NULL DEFAULT 'ONLINE',
+    ip_address INET,
+    country VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    state VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    district VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    city VARCHAR(120) NOT NULL DEFAULT 'Unknown',
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION,
+    device_type VARCHAR(30) NOT NULL DEFAULT 'Unknown',
+    browser VARCHAR(60) NOT NULL DEFAULT 'Unknown',
+    operating_system VARCHAR(60) NOT NULL DEFAULT 'Unknown'
+);
+CREATE INDEX IF NOT EXISTS user_sessions_online_idx ON public.user_sessions (last_activity_time DESC) WHERE session_status = 'ONLINE';
+CREATE INDEX IF NOT EXISTS user_sessions_company_idx ON public.user_sessions (company_id, login_time DESC);
+
 CREATE TABLE IF NOT EXISTS platform_roles (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(50) NOT NULL UNIQUE,

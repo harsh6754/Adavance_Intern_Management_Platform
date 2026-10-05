@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { confirmAction } from '@/lib/swal';
@@ -8,7 +9,7 @@ import {
   Video, Plus, X, Check, Clock, Users, Calendar,
   AlertTriangle, CheckCircle2, PlayCircle, XCircle,
   ChevronDown, ChevronUp, ExternalLink, Loader2, RefreshCw,
-  Search, Info,
+  Search, Info, Copy,
 } from 'lucide-react';
 
 /* ================================================================
@@ -74,13 +75,14 @@ function StatusBadge({ status }: { status: string }) {
    SESSION CARD
 ================================================================ */
 function SessionCard({
-  session, isIntern, domain, onCancel, onDelete, onJoin, onRefresh,
+  session, isIntern, domain, onCancel, onDelete, onJoin, onRefresh, onShare,
 }: {
   session: Session; isIntern: boolean; domain: string;
   onCancel: (id: string) => void;
   onDelete: (id: string) => void;
   onJoin: (id: string) => void;
   onRefresh: (id: string) => void;
+  onShare: (session: Session) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const canJoin = session.status === 'LIVE' || session.status === 'UPCOMING' || session.status === 'SCHEDULED';
@@ -180,6 +182,16 @@ function SessionCard({
               <Users size={12} />
               Participants
               {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+          )}
+          {!isIntern && session.meetingUrl && (
+            <button onClick={() => onShare(session)} title="Copy meeting invite" style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+              height: '2.1rem', padding: '0 0.75rem', borderRadius: '0.45rem',
+              border: '1px solid #dbeafe', background: '#eff6ff',
+              color: '#1d4ed8', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+            }}>
+              <Copy size={12} /> Copy invite
             </button>
           )}
           <button onClick={() => onRefresh(session.id)} title="Refresh status" style={{
@@ -390,6 +402,7 @@ function JoinModal({ result, onClose }: { result: JoinResult; onClose: () => voi
    MAIN PAGE
 ================================================================ */
 export default function OnlineSessionsPage({ params }: { params: { domain: string } }) {
+  const router = useRouter();
   const { user } = useAuth();
   const api = useApi();
   const isIntern = user?.role === 'INTERN';
@@ -485,7 +498,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
     setCreating(true);
     try {
       const res = await api.post<{
-        id: string; status: string; participantCount: number;
+        id: string; joinCode: string; status: string; participantCount: number;
         draftWarning?: string; warning?: string;
       }>(`/${params.domain}/sessions`, {
         title: title.trim(), description: description.trim(),
@@ -497,9 +510,23 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
       setMsg(`Session created${notices ? ` — ${notices}` : '.'}`);
       setTitle(''); setDesc(''); setStartTime(''); setEndTime('');
       setSelectedInterns([]); setMeetingType('SCHEDULED'); setShowForm(false);
+      if (meetingType === 'INSTANT') {
+        router.push(`/${params.domain}/online-sessions/${res.id}?code=${encodeURIComponent(res.joinCode)}`);
+        return;
+      }
       await loadSessions();
     } catch (err) { setError(err instanceof Error ? err.message : 'Failed to create session.'); }
     finally { setCreating(false); }
+  };
+
+  const handleShare = async (session: Session) => {
+    try {
+      await navigator.clipboard.writeText(session.meetingUrl);
+      setMsg(`Invite link for "${session.title}" copied.`);
+      setError('');
+    } catch {
+      setError('Could not copy the invite link. Open the meeting room and copy its address from the browser.');
+    }
   };
 
   /* join */
@@ -722,7 +749,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
                 {liveSessions.map(s => (
                   <SessionCard key={s.id} session={s} isIntern={isIntern} domain={params.domain}
                     onCancel={handleCancel} onDelete={handleDelete}
-                    onJoin={handleJoin} onRefresh={refreshSession} />
+                    onJoin={handleJoin} onRefresh={refreshSession} onShare={handleShare} />
                 ))}
               </Section>
             )}
@@ -733,7 +760,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
                 {upcomingSessions.map(s => (
                   <SessionCard key={s.id} session={s} isIntern={isIntern} domain={params.domain}
                     onCancel={handleCancel} onDelete={handleDelete}
-                    onJoin={handleJoin} onRefresh={refreshSession} />
+                    onJoin={handleJoin} onRefresh={refreshSession} onShare={handleShare} />
                 ))}
               </Section>
             )}
@@ -744,7 +771,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
                 {draftSessions.map(s => (
                   <SessionCard key={s.id} session={s} isIntern={isIntern} domain={params.domain}
                     onCancel={handleCancel} onDelete={handleDelete}
-                    onJoin={handleJoin} onRefresh={refreshSession} />
+                    onJoin={handleJoin} onRefresh={refreshSession} onShare={handleShare} />
                 ))}
               </Section>
             )}
@@ -755,7 +782,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
                 {pastSessions.map(s => (
                   <SessionCard key={s.id} session={s} isIntern={isIntern} domain={params.domain}
                     onCancel={handleCancel} onDelete={handleDelete}
-                    onJoin={handleJoin} onRefresh={refreshSession} />
+                    onJoin={handleJoin} onRefresh={refreshSession} onShare={handleShare} />
                 ))}
               </Section>
             )}
@@ -766,7 +793,7 @@ export default function OnlineSessionsPage({ params }: { params: { domain: strin
                 {cancelledSessions.map(s => (
                   <SessionCard key={s.id} session={s} isIntern={isIntern} domain={params.domain}
                     onCancel={handleCancel} onDelete={handleDelete}
-                    onJoin={handleJoin} onRefresh={refreshSession} />
+                    onJoin={handleJoin} onRefresh={refreshSession} onShare={handleShare} />
                 ))}
               </Section>
             )}

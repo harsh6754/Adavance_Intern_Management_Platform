@@ -44,6 +44,9 @@ services:
       JWT_SECRET: dev-secret-change-in-production
       PORTAL_BASE_URL: http://localhost:3000
       FRONTEND_BASE_URL: http://localhost:3000
+      GEOIP_API_URL: ${GEOIP_API_URL:-}
+      GEOIP_API_TOKEN: ${GEOIP_API_TOKEN:-}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
     ports:
       - '4000:4000'
     depends_on:

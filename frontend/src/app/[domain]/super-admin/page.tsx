@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { DashboardBarChart, DashboardLineChart, DashboardPieChart } from '@/components/ChartWidgets';
@@ -9,7 +10,7 @@ import { useAuth, useApi } from '@/lib/auth-context';
 import { confirmAction } from '@/lib/swal';
 import {
   Building2, Users, GraduationCap, TrendingUp, Clock, ShieldCheck,
-  CheckCircle2, XCircle, PauseCircle, ArrowRight,
+  CheckCircle2, XCircle, PauseCircle, ArrowRight, Wrench,
 } from 'lucide-react';
 
 interface DashTotals {
@@ -120,6 +121,11 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
       <SAPage>
         <SAPageHeader icon={<ShieldCheck size={18} />} iconColor="blue"
           title="Platform Dashboard" subtitle="Monitor company growth, approvals, and platform health in real time." />
+
+        <div className="mb-5 flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-50 text-amber-800"><Wrench size={17} /></span><div><p className="text-sm font-semibold text-slate-900">Platform maintenance</p><p className="mt-1 text-xs text-slate-500">Schedule service notices across all application portals.</p></div></div>
+          <Link href="/platform-maintenance" className="sa-btn slate sm"><Wrench size={13} />Open maintenance control</Link>
+        </div>
 
         {error && <SAAlert type="error">{error}</SAAlert>}
         {actionMsg && <SAAlert type="success">{actionMsg}</SAAlert>}

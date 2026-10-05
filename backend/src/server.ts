@@ -4,6 +4,7 @@ import app from './app';
 import { pool, ensurePlatformCmsTables } from './db';
 import { initSocketServer } from './socket';
 import { closeRedis, connectRedis } from './redis';
+import { ensureLoginAnalyticsTables } from './services/loginAnalytics';
 
 dotenv.config();
 
@@ -29,6 +30,8 @@ async function start() {
 
     await ensurePlatformCmsTables();
     console.log('Platform CMS tables are ready');
+    await ensureLoginAnalyticsTables();
+    console.log('Login analytics tables are ready');
     await connectRedis();
 
     const server = createServer(app);

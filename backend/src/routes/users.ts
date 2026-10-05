@@ -56,6 +56,8 @@ const permissions = [
   'APPROVE_INTERN_LEAVE',
   'REJECT_INTERN_LEAVE',
   'MANAGE_LEAVE_SETTINGS',
+  'CREATE_FEEDBACK_FORM',
+  'VIEW_FEEDBACK_RESPONSES',
 ] as const;
 
 function canManageUsers(req: Request): boolean {

@@ -17,10 +17,17 @@ import passwordRoutes from './routes/password';
 import onlineSessionRoutes from './routes/onlineSessions';
 import contentRoutes from './routes/content';
 import platformRoutes from './routes/platform';
+import maintenanceRoutes from './routes/maintenance';
+import feedbackRoutes from './routes/feedback';
+import loginAnalyticsRoutes from './routes/loginAnalytics';
 import { isRedisReady } from './redis';
 
 const app = express();
 const bodyLimit = process.env.EXPRESS_JSON_LIMIT || '25mb';
+const trustedProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+if (Number.isInteger(trustedProxyHops) && trustedProxyHops > 0) {
+  app.set('trust proxy', trustedProxyHops);
+}
 
 app.use(helmet());
 const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:3000')
@@ -57,6 +64,9 @@ app.get('/health', (_req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/company', companyRoutes);
 app.use('/api/platform', platformRoutes);
+app.use('/api/maintenance', maintenanceRoutes);
+app.use('/api/feedback', feedbackRoutes);
+app.use('/api/analytics', loginAnalyticsRoutes);
 app.use('/api', departmentRoutes);
 app.use('/api', teamRoutes);
 app.use('/api', userRoutes);

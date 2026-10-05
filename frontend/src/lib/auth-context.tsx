@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useMemo, useState, ReactNode } from 'react';
-import { AuthUser, Company, api } from './api';
+import { API_BASE, AuthUser, Company, api } from './api';
 
 function normalizeCompany(company: Company | null): Company | null {
   if (!company) return null;
@@ -64,6 +64,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    const activeToken = token;
+    if (activeToken) {
+      void fetch(`${API_BASE}/analytics/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${activeToken}` },
+        keepalive: true,
+      }).catch(() => {});
+    }
     setToken(null);
     setUser(null);
     setCompany(null);

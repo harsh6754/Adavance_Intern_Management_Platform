@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import { Router, Request, Response } from 'express';
 import Joi from 'joi';
 import {
@@ -133,10 +134,11 @@ async function notifyParticipants(
   sessionTitle: string,
   participantIds: Set<string>,
   isUpdate = false,
+  meetingUrl?: string,
 ): Promise<void> {
   const msg = isUpdate
-    ? `The session "${sessionTitle}" has been updated. Check your upcoming sessions.`
-    : `You have been invited to "${sessionTitle}".`;
+    ? `The session "${sessionTitle}" has been updated. Join: ${meetingUrl ?? 'Check your upcoming sessions.'}`
+    : `You have been invited to "${sessionTitle}". Join: ${meetingUrl ?? 'Open Online Sessions to join.'}`;
   await Promise.all(
     Array.from(participantIds).map(uid =>
       createNotification(schema, uid, isUpdate ? 'Session Updated' : 'New Online Session', msg, 'INFO'),
@@ -404,7 +406,7 @@ router.post(
       });
 
       if (participantIds.size > 0) {
-        await notifyParticipants(schema, sessionId, value.title, participantIds);
+        await notifyParticipants(schema, sessionId, value.title, participantIds, false, meetingUrl);
       }
 
       res.status(201).json({
@@ -652,7 +654,16 @@ router.get('/:domain/sessions/:id/join', async (req: Request, res: Response) => 
     }
 
     // Issue a short-lived join token (15 min)
-    const joinToken = crypto.randomBytes(24).toString('hex');
+    const joinToken = jwt.sign(
+      {
+        userId: req.user!.userId,
+        sessionId: session.id,
+        schemaName: schema,
+        purpose: 'online-session',
+      },
+      process.env.JWT_SECRET || 'dev-secret',
+      { expiresIn: '15m' },
+    );
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
     await logAudit(pool as any, schema, {
@@ -675,6 +686,49 @@ router.get('/:domain/sessions/:id/join', async (req: Request, res: Response) => 
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to process join request' });
+  }
+});
+
+/* ================================================================
+   POST /sessions/:id/end
+   Only the host can end an active meeting.
+================================================================ */
+router.post('/:domain/sessions/:id/end', async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    const session = await queryOne<{ host_user_id: string; status: string; title: string }>(
+      `SELECT host_user_id, status, title
+       FROM ${tenantTable(schema, 'online_sessions')} WHERE id = $1`,
+      [req.params.id],
+    );
+    if (!session) { res.status(404).json({ error: 'Session not found' }); return; }
+    if (session.host_user_id !== req.user!.userId) {
+      res.status(403).json({ error: 'Only the session host can end this meeting' });
+      return;
+    }
+    if (session.status === 'CANCELLED' || session.status === 'ENDED') {
+      res.status(400).json({ error: 'This meeting is already closed' });
+      return;
+    }
+
+    await query(
+      `UPDATE ${tenantTable(schema, 'online_sessions')}
+       SET status = 'ENDED', updated_at = NOW() WHERE id = $1`,
+      [req.params.id],
+    );
+    const participants = await query<{ id: string }>(
+      `SELECT user_id AS id FROM ${tenantTable(schema, 'online_session_participants')}
+       WHERE session_id = $1`,
+      [req.params.id],
+    );
+    await Promise.all(participants.map(participant =>
+      createNotification(schema, participant.id, 'Meeting Ended',
+        `The meeting "${session.title}" has ended.`, 'INFO'),
+    ));
+    res.json({ message: 'Meeting ended' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to end meeting' });
   }
 });
 

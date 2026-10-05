@@ -72,9 +72,18 @@ export interface LoginResponse {
 
 export interface DashboardAnalytics {
   interns: { total: number; active: number };
-  tasks: { pending: number; completed: number; overdue: number };
+  employees: { total: number; active: number };
+  tasks: { pending: number; inProgress: number; submitted: number; completed: number; overdue: number };
   attendance: { presentToday: number };
-  departmentBreakdown: { name: string; intern_count: number }[];
+  organization: { departments: number; teams: number };
+  leaves: { pending: number; approved: number; rejected: number };
+  certificates: { pending: number; issued: number };
+  upcomingSessions: number;
+  activity: { id: string; actor: string; action: string; occurred_at: string; entity_type: string }[];
+  taskList: { id: string; title: string; status: string; priority: string; due_date: string | null }[];
+  leaveQueue: { id: string; first_name: string; last_name: string; leave_type: string | null; total_days: number; start_date: string; end_date: string; created_at: string }[];
+  upcomingSessionList: { id: string; title: string; start_time: string; duration_minutes: number; status: string; host_name: string }[];
+  departmentBreakdown: { id: string; name: string; intern_count: number; employee_count: number }[];
 }
 
 export interface OnlineSession {

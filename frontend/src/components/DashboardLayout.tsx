@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
   LayoutDashboard, Users, CheckSquare, Clock, Award, Settings, ShieldCheck,
-  LogOut, Building2, BarChart3, Bell, Video, Menu, X, Sparkles, Image, FileText, User, Mail, Network,
+  LogOut, Building2, BarChart3, Bell, Video, Menu, X, Sparkles, Image, FileText, User, Mail, Network, MessageSquareText, MapPinned,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAuth } from '@/lib/auth-context';
@@ -32,6 +32,7 @@ const tenantNavItems: NavItem[] = [
   { href: 'administration', label: 'Administration', icon: ShieldCheck, minRole: 4, requiredPermission: ['MANAGE_USERS', 'MANAGE_ACCOUNT_STATUS'] },
   { href: 'online-sessions', label: 'Online Sessions', icon: Video, minRole: 1 },
   { href: 'notifications', label: 'Notifications', icon: Bell, minRole: 1 },
+  { href: 'feedback', label: 'Feedback', icon: MessageSquareText, minRole: 0 },
   { href: 'profile', label: 'My Profile', icon: User, minRole: 0 },
   { href: 'settings', label: 'Settings', icon: Settings, minRole: 6 },
   { href: 'super-admin', label: 'Super Admin', icon: ShieldCheck, minRole: 7 },
@@ -46,10 +47,12 @@ const platformNavItems: NavItem[] = [
   { href: 'super-admin/employees', label: 'Employees', icon: Users },
   { href: 'super-admin/interns', label: 'Interns', icon: Users },
   { href: 'super-admin/analytics', label: 'Analytics', icon: BarChart3 },
+  { href: 'super-admin/login-analytics', label: 'User Login Analytics', icon: MapPinned },
   { href: 'super-admin/content-management', label: 'Content Management', icon: Sparkles },
   { href: 'super-admin/media-library', label: 'Media Library', icon: Image },
   { href: 'super-admin/notifications', label: 'Notifications', icon: Bell },
   { href: 'super-admin/audit-logs', label: 'Audit Logs', icon: FileText },
+  { href: 'super-admin/feedback', label: 'Feedback', icon: MessageSquareText },
   { href: 'super-admin/settings', label: 'Platform Settings', icon: Settings },
   { href: 'super-admin/profile', label: 'Admin Profile', icon: User },
 ];

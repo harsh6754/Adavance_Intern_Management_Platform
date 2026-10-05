@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { OnlineSessionDetails } from '@/lib/api';
+import { confirmAction } from '@/lib/swal';
 
 type SocketClient = {
   connected: boolean;
@@ -42,6 +43,7 @@ interface JoinResult {
 
 export default function SessionRoomPage({ params }: { params: { domain: string; sessionId: string } }) {
   const { user, token, isLoading: authLoading } = useAuth();
+  const router = useRouter();
   const apiClient = useApi();
   const searchParams = useSearchParams();
   const meetingCode = searchParams.get('code');
@@ -60,8 +62,10 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
   const [mediaError, setMediaError] = useState('');
   const [cameraEnabled, setCameraEnabled] = useState(true);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(true);
+  const [screenSharing, setScreenSharing] = useState(false);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const socketRef = useRef<SocketClient | null>(null);
   const isHost = Boolean(user && session?.hostUserId && user.id === session.hostUserId);
@@ -145,7 +149,7 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
   }, [apiClient, authLoading, meetingCode, params.domain, params.sessionId, session, joined, user]);
 
   useEffect(() => {
-    if (!user || !joined || !session) return;
+    if (!user || !joined || !session || !joinResult) return;
 
     let cancelled = false;
 
@@ -164,13 +168,12 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
 
       const socket: SocketClient = io(socketBaseUrl, {
         transports: ['websocket'],
-        auth: { token: token || undefined },
+        auth: { token: token || undefined, meetingToken: joinResult.joinToken },
       });
 
       const onConnect = () => {
         setSocketConnected(true);
-        socket.emit('join-session', params.sessionId);
-        socket.emit('join-video', { sessionId: params.sessionId, userId: user.id });
+        socket.emit('join-video', { sessionId: params.sessionId, meetingToken: joinResult.joinToken });
       };
 
       const createPeerConnection = async (peerUserId: string, initiator: boolean) => {
@@ -196,9 +199,6 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
 
       socket.on('video-peers', async (payload: { peerIds: string[] }) => {
         for (const peerId of payload.peerIds || []) await createPeerConnection(peerId, true);
-      });
-      socket.on('video-peer-joined', async (payload: { userId: string }) => {
-        if (payload.userId !== user.id) await createPeerConnection(payload.userId, true);
       });
       socket.on('video-offer', async (payload: { fromUserId: string; offer: RTCSessionDescriptionInit }) => {
         const peer = await createPeerConnection(payload.fromUserId, false);
@@ -233,6 +233,7 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       socket.on('connect', onConnect);
       socket.on('joined-session', () => undefined);
       socket.on('session-message', onSessionMessage);
+      socket.on('meeting-error', (message: string) => setMediaError(message));
       socket.on('disconnect', () => setSocketConnected(false));
       socketRef.current = socket;
 
@@ -272,11 +273,16 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
       }
       peerConnectionsRef.current.forEach((peer) => peer.close());
       peerConnectionsRef.current.clear();
+      screenStreamRef.current?.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
+      screenStreamRef.current = null;
       localStreamRef.current?.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
       setRemoteStreams({});
     };
-  }, [channelName, joined, params.domain, params.sessionId, session, socketBaseUrl, token, user]);
+  }, [channelName, joined, joinResult, params.domain, params.sessionId, session, socketBaseUrl, token, user]);
 
   const toggleCamera = () => {
     const track = localStreamRef.current?.getVideoTracks()[0];
@@ -290,6 +296,67 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
     if (!track) return;
     track.enabled = !track.enabled;
     setMicrophoneEnabled(track.enabled);
+  };
+
+  const stopScreenShare = async () => {
+    const screenStream = screenStreamRef.current;
+    if (!screenStream) return;
+    screenStreamRef.current = null;
+    const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
+    await Promise.all(Array.from(peerConnectionsRef.current.values()).map(async (peer) => {
+      const sender = peer.getSenders().find((item) => item.track?.kind === 'video');
+      if (sender) await sender.replaceTrack(cameraTrack);
+    }));
+    screenStream.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    if (localVideoRef.current && localStreamRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+    }
+    setScreenSharing(false);
+  };
+
+  const toggleScreenShare = async () => {
+    if (screenStreamRef.current) {
+      await stopScreenShare();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const track = stream.getVideoTracks()[0];
+      if (!track) return;
+      screenStreamRef.current = stream;
+      await Promise.all(Array.from(peerConnectionsRef.current.values()).map(async (peer) => {
+        const sender = peer.getSenders().find((item) => item.track?.kind === 'video');
+        if (sender) await sender.replaceTrack(track);
+      }));
+      if (localVideoRef.current) {
+        const audioTracks = localStreamRef.current?.getAudioTracks() ?? [];
+        localVideoRef.current.srcObject = new MediaStream([track, ...audioTracks]);
+      }
+      track.onended = () => { void stopScreenShare(); };
+      setScreenSharing(true);
+      setMediaError('');
+    } catch {
+      setMediaError('Screen sharing was cancelled or is not available in this browser.');
+    }
+  };
+
+  const leaveMeeting = () => {
+    setJoined(false);
+    router.push(`/${params.domain}/online-sessions`);
+  };
+
+  const endMeeting = async () => {
+    if (!(await confirmAction('End this meeting for everyone?', { confirmText: 'End meeting' }))) return;
+    try {
+      await apiClient.post(`/${params.domain}/sessions/${params.sessionId}/end`, {});
+      setJoined(false);
+      router.push(`/${params.domain}/online-sessions`);
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : 'Unable to end the meeting.');
+    }
   };
 
   const sendMessage = () => {
@@ -398,6 +465,9 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" onClick={toggleMicrophone} className="btn-secondary">{microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}</button>
                 <button type="button" onClick={toggleCamera} className="btn-secondary">{cameraEnabled ? 'Turn camera off' : 'Turn camera on'}</button>
+                <button type="button" onClick={toggleScreenShare} className="btn-secondary">{screenSharing ? 'Stop sharing' : 'Share screen'}</button>
+                <button type="button" onClick={leaveMeeting} className="btn-secondary">Leave meeting</button>
+                {isHost && <button type="button" onClick={endMeeting} className="btn-secondary">End for everyone</button>}
                 <span className="text-xs text-slate-500">{socketConnected ? 'Video signaling connected' : 'Connecting video…'}</span>
               </div>
             </div>}
