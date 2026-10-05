@@ -245,7 +245,7 @@ export default function DashboardPage({ params }: { params: { domain: string } }
                 </div>
                 {analytics.taskList.some((task) => task.status !== 'COMPLETED') ? <div className="divide-y divide-slate-100">{analytics.taskList.filter((task) => task.status !== 'COMPLETED').slice(0, 8).map((task) => <div key={task.id} className="flex items-center justify-between gap-4 px-5 py-3">
                   <div className="min-w-0"><p className="truncate text-sm font-medium text-slate-900">{task.title}</p><p className="mt-1 text-xs text-slate-500">{task.priority} priority · Due {formatDate(task.due_date)}</p></div>
-                  <span className={`shrink-0 rounded px-2 py-1 text-xs font-semibold ${task.status === 'OVERDUE' ? 'bg-rose-50 text-rose-800' : task.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>{task.status.replace('_', ' ')}</span>
+                  <span className={`shrink-0 rounded px-2 py-1 text-xs font-semibold ${task.status === 'OVERDUE' ? 'bg-rose-50 text-rose-800' : task.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>{task.status?.replace(/_/g, ' ') || 'Unknown'}</span>
                 </div>)}</div> : <p className="px-5 py-8 text-center text-sm text-slate-500">No open tasks to follow up.</p>}
               </div>
             </section>
