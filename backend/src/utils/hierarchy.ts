@@ -130,7 +130,8 @@ function canApproveLeaveUser(role: string, permissions?: string[] | null): boole
   if (['DIRECTOR', 'PRIMARY_ADMIN', 'SUPER_ADMIN', 'VP', 'SVP', 'EVP', 'CTO', 'CXO', 'CEO'].includes(normalizedRole)) {
     return true;
   }
-  return Array.isArray(permissions) && permissions.includes('APPROVE_INTERN_LEAVE');
+  return Array.isArray(permissions)
+    && (permissions.includes('APPROVE_INTERN_LEAVE') || permissions.includes('APPROVE_LEAVE'));
 }
 
 export async function getVisibleInternUserIds(schema: string, user: JwtPayload): Promise<string[]> {
@@ -195,7 +196,11 @@ export async function resolveLeaveApprover(schema: string, internUserId: string)
 
   const fallbackUsers = await query<{ id: string; role: string; permissions: string[] | null }>(
     `SELECT id, role, permissions FROM ${tenantTable(schema, 'users')}
-    WHERE is_active = true AND (role IN ('PRIMARY_ADMIN', 'DIRECTOR', 'VP', 'SVP', 'EVP', 'CTO', 'CXO', 'CEO') OR permissions ? 'APPROVE_INTERN_LEAVE')
+    WHERE is_active = true AND (
+      role IN ('PRIMARY_ADMIN', 'DIRECTOR', 'VP', 'SVP', 'EVP', 'CTO', 'CXO', 'CEO')
+      OR permissions ? 'APPROVE_INTERN_LEAVE'
+      OR permissions ? 'APPROVE_LEAVE'
+    )
      ORDER BY CASE WHEN role = 'PRIMARY_ADMIN' THEN 1 WHEN role = 'DIRECTOR' THEN 2 WHEN role = 'VP' THEN 3 ELSE 4 END`
   );
 

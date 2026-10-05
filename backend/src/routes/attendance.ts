@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import Joi from 'joi';
-import { query, queryOne, tenantTable, ensureTenantLeaveTables } from '../db';
+import { query, queryOne, tenantTable, ensureTenantLeaveTables, withTransaction } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireSameTenant } from '../middleware/rbac';
 import { getVisibleInternUserIds, resolveLeaveApprover } from '../utils/hierarchy';
@@ -35,9 +35,18 @@ function calculateRequestedDays(startDate: string, endDate: string): number {
   return Math.max(1, Math.round((diffMs / (1000 * 60 * 60 * 24)) + 1));
 }
 
-async function getUserLeaveBalances(schema: string, userId: string) {
-  const balances = await query<{ id: string; code: string; name: string; allocated_days: string; approved_days: string; pending_days: string; available_days: string }>(
-    `SELECT lt.code, lt.name,
+async function getUserLeaveBalances(schema: string, userId: string, seedDefaults = false) {
+  if (seedDefaults) {
+    await query(
+      `INSERT INTO ${tenantTable(schema, 'leave_balances')} (user_id, leave_type_id, allocated_days, approved_days, pending_days)
+       SELECT $1, id, COALESCE(default_allocation_days, 0), 0, 0
+       FROM ${tenantTable(schema, 'leave_types')} WHERE is_enabled = true
+       ON CONFLICT (user_id, leave_type_id) DO NOTHING`,
+      [userId]
+    );
+  }
+  const balances = await query<{ code: string; name: string; allocated_days: string; approved_days: string; pending_days: string; available_days: string; allow_half_day: boolean; requires_attachment: boolean }>(
+    `SELECT lt.code, lt.name, lt.allow_half_day, lt.requires_attachment,
             COALESCE(lb.allocated_days, 0) AS allocated_days,
             COALESCE(lb.approved_days, 0) AS approved_days,
             COALESCE(lb.pending_days, 0) AS pending_days,
@@ -57,6 +66,8 @@ async function getUserLeaveBalances(schema: string, userId: string) {
     approved_days: Number(item.approved_days || 0),
     pending_days: Number(item.pending_days || 0),
     available_days: Number(item.available_days || 0),
+    allow_half_day: item.allow_half_day,
+    requires_attachment: item.requires_attachment,
   }));
 }
 
@@ -68,11 +79,27 @@ function canViewAttendance(req: Request): boolean {
   return Array.isArray(req.user.permissions) && req.user.permissions.includes('VIEW_INTERN_ATTENDANCE');
 }
 
+function canApplyLeave(req: Request): boolean {
+  if (!req.user) return false;
+  const role = req.user.role?.toUpperCase();
+  if (['INTERN', 'TEAM_LEAD', 'MANAGER', 'DIRECTOR', 'PRIMARY_ADMIN', 'SUPER_ADMIN'].includes(role)) return true;
+  return Array.isArray(req.user.permissions)
+    && (req.user.permissions.includes('APPLY_LEAVE') || req.user.permissions.includes('VIEW_LEAVE') || req.user.permissions.includes('VIEW_INTERN_LEAVE'));
+}
+
 function canApproveLeave(req: Request): boolean {
   if (!req.user) return false;
   const role = req.user.role?.toUpperCase();
   if (role === 'DIRECTOR' || role === 'PRIMARY_ADMIN' || role === 'SUPER_ADMIN') return true;
-  return Array.isArray(req.user.permissions) && req.user.permissions.includes('APPROVE_INTERN_LEAVE');
+  return Array.isArray(req.user.permissions)
+    && (req.user.permissions.includes('APPROVE_LEAVE') || req.user.permissions.includes('APPROVE_INTERN_LEAVE'));
+}
+
+function canManageLeaveSettings(req: Request): boolean {
+  if (!req.user) return false;
+  const role = req.user.role?.toUpperCase();
+  if (role === 'DIRECTOR' || role === 'PRIMARY_ADMIN' || role === 'SUPER_ADMIN') return true;
+  return Array.isArray(req.user.permissions) && req.user.permissions.includes('MANAGE_LEAVE_SETTINGS');
 }
 
 function parseTimelineEvents(value: unknown): Array<{ type: string; label: string; timestamp: string }> {
@@ -99,22 +126,25 @@ router.get('/:domain/attendance', async (req: Request, res: Response) => {
     const schema = req.tenantSchema!;
     await ensureAttendanceSchema(schema);
 
-    if (!canViewAttendance(req)) {
+    const attendanceAccess = canViewAttendance(req);
+    const leaveAccess = canApplyLeave(req) || canApproveLeave(req) || canManageLeaveSettings(req);
+    if (!attendanceAccess && !leaveAccess) {
       res.status(403).json({ error: 'Insufficient permissions' });
       return;
     }
 
     const isIntern = req.user!.role === 'INTERN';
-    const userId = isIntern ? req.user!.userId : req.query.userId;
+    const selfOnly = isIntern || !attendanceAccess;
+    const userId = selfOnly ? req.user!.userId : req.query.userId;
     const today = new Date().toISOString().slice(0, 10);
 
     let history;
-    const visibleInternIds = isIntern ? [req.user!.userId] : await getVisibleInternUserIds(schema, req.user!);
-    if (isIntern || userId) {
+    const visibleInternIds = selfOnly ? [req.user!.userId] : await getVisibleInternUserIds(schema, req.user!);
+    if (selfOnly || userId) {
       history = await query(
         `SELECT * FROM ${tenantTable(schema, 'attendance')}
          WHERE user_id = $1 ORDER BY date DESC LIMIT 30`,
-        [isIntern ? req.user!.userId : userId]
+        [selfOnly ? req.user!.userId : userId]
       );
     } else {
       history = await query(
@@ -140,15 +170,20 @@ router.get('/:domain/attendance', async (req: Request, res: Response) => {
       `SELECT * FROM ${tenantTable(schema, 'attendance')} WHERE date = $1`,
       [today]
     );
+    const leaveUserIds = [...new Set([req.user!.userId, ...visibleInternIds])];
     const leaveRequests = await query(
       `SELECT lr.*, u.first_name || ' ' || u.last_name AS user_name, u.intern_id
        FROM ${tenantTable(schema, 'leave_requests')} lr
        JOIN ${tenantTable(schema, 'users')} u ON lr.user_id = u.id
-       WHERE (lr.user_id = ANY($1::uuid[]) OR $2::boolean)
+       WHERE lr.user_id = ANY($1::uuid[])
        ORDER BY lr.created_at DESC LIMIT 50`,
-      [visibleInternIds, isIntern]
+      [leaveUserIds]
     );
-    const leaveBalances = isIntern ? await getUserLeaveBalances(schema, req.user!.userId) : [];
+    const leaveBalances = canApplyLeave(req) ? await getUserLeaveBalances(schema, req.user!.userId, true) : [];
+    const leaveTypes = await query(
+      `SELECT code, name, description, default_allocation_days, is_enabled, requires_attachment, allow_half_day
+       FROM ${tenantTable(schema, 'leave_types')} ORDER BY name ASC`
+    );
 
     res.json({
       today: todayRecord,
@@ -159,7 +194,11 @@ router.get('/:domain/attendance', async (req: Request, res: Response) => {
       },
       leaveRequests: isIntern ? leaveRequests.filter((request) => request.user_id === req.user!.userId) : leaveRequests,
       leaveBalances,
+      leaveTypes,
       canApproveLeave: canApproveLeave(req),
+      canApplyLeave: canApplyLeave(req),
+      canViewAttendance: attendanceAccess,
+      canManageLeaveSettings: canManageLeaveSettings(req),
     });
   } catch (error) {
     console.error(error);
@@ -327,65 +366,136 @@ router.post('/:domain/attendance/check-out', async (req: Request, res: Response)
   }
 });
 
+router.patch('/:domain/attendance/leave-types/:code', async (req: Request, res: Response) => {
+  try {
+    if (!canManageLeaveSettings(req)) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+
+    const validation = Joi.object({
+      name: Joi.string().trim().min(2).max(100).required(),
+      description: Joi.string().allow('').max(500),
+      defaultAllocationDays: Joi.number().min(0).max(365).required(),
+      isEnabled: Joi.boolean().required(),
+      requiresAttachment: Joi.boolean().required(),
+      allowHalfDay: Joi.boolean().required(),
+    }).validate(req.body, { abortEarly: true, convert: true });
+    if (validation.error) {
+      res.status(400).json({ error: validation.error.details[0].message });
+      return;
+    }
+
+    const schema = req.tenantSchema!;
+    await ensureAttendanceSchema(schema);
+    const policy = await queryOne(
+      `UPDATE ${tenantTable(schema, 'leave_types')}
+       SET name = $1, description = $2, default_allocation_days = $3, is_enabled = $4,
+           requires_attachment = $5, allow_half_day = $6, updated_at = NOW()
+       WHERE code = $7
+       RETURNING code, name, description, default_allocation_days, is_enabled, requires_attachment, allow_half_day`,
+      [validation.value.name, validation.value.description || '', validation.value.defaultAllocationDays,
+        validation.value.isEnabled, validation.value.requiresAttachment, validation.value.allowHalfDay,
+        normalizeLeaveCode(req.params.code)]
+    );
+    if (!policy) {
+      res.status(404).json({ error: 'Leave type not found' });
+      return;
+    }
+    res.json(policy);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Failed to update leave policy' });
+  }
+});
+
 router.post('/:domain/attendance/leave', async (req: Request, res: Response) => {
   try {
-    const schema = Joi.object({
+    if (!canApplyLeave(req)) {
+      res.status(403).json({ error: 'You do not have permission to apply for leave.' });
+      return;
+    }
+    const validation = Joi.object({
       leaveType: Joi.string().required(),
       startDate: Joi.date().iso().required(),
-      endDate: Joi.date().iso().required(),
-      totalDays: Joi.number().min(0.5).required(),
-      reason: Joi.string().required(),
-      comments: Joi.string().allow(''),
-      attachmentUrl: Joi.string().allow(''),
-    }).validate(req.body);
+      endDate: Joi.date().iso().min(Joi.ref('startDate')).required(),
+      halfDay: Joi.boolean().default(false),
+      reason: Joi.string().trim().min(3).max(1000).required(),
+      comments: Joi.string().allow('').max(2000),
+      attachmentUrl: Joi.string().allow('').max(2048),
+    }).validate(req.body, { abortEarly: true, convert: true });
 
-    if (schema.error) {
-      res.status(400).json({ error: schema.error.details[0].message });
+    if (validation.error) {
+      res.status(400).json({ error: validation.error.details[0].message });
       return;
     }
 
     const tenantSchema = req.tenantSchema!;
     await ensureAttendanceSchema(tenantSchema);
-    const normalizedCode = normalizeLeaveCode(req.body.leaveType);
-    const leaveType = await queryOne<{ id: string; code: string; name: string; is_enabled: boolean }>(
+    const value = validation.value;
+    const normalizedCode = normalizeLeaveCode(value.leaveType);
+    const leaveType = await queryOne<{ id: string; code: string; name: string; is_enabled: boolean; allow_half_day: boolean; requires_attachment: boolean }>(
       `SELECT * FROM ${tenantTable(tenantSchema, 'leave_types')} WHERE code = $1 AND is_enabled = true`,
       [normalizedCode]
     );
     if (!leaveType) {
-      res.status(400).json({ error: 'Selected leave type is not available for this intern.' });
+      res.status(400).json({ error: 'Selected leave type is not available.' });
       return;
     }
 
-    const balance = await queryOne<{ allocated_days: string; approved_days: string; pending_days: string }>(
-      `SELECT allocated_days, approved_days, pending_days
-       FROM ${tenantTable(tenantSchema, 'leave_balances')}
-       WHERE user_id = $1 AND leave_type_id = $2`,
-      [req.user!.userId, leaveType.id]
-    );
-
-    const requestedDays = Number(req.body.totalDays || calculateRequestedDays(req.body.startDate, req.body.endDate));
-    const availableDays = Number(balance?.allocated_days || 0) - Number(balance?.approved_days || 0) - Number(balance?.pending_days || 0);
-    if (!balance || availableDays < requestedDays) {
-      res.status(400).json({ error: `Insufficient ${leaveType.name} balance. You have only ${Math.max(0, availableDays)} day(s) available.` });
+    const startDate = value.startDate.toISOString().slice(0, 10);
+    const endDate = value.endDate.toISOString().slice(0, 10);
+    if (value.halfDay && (startDate !== endDate || !leaveType.allow_half_day)) {
+      res.status(400).json({ error: 'Half-day leave is not allowed for this leave type or date range.' });
+      return;
+    }
+    if (leaveType.requires_attachment && !value.attachmentUrl?.trim()) {
+      res.status(400).json({ error: 'An attachment is required for this leave type.' });
       return;
     }
 
-    const approverId = await resolveLeaveApprover(tenantSchema, req.user!.userId);
-    const leave = await queryOne(
-      `INSERT INTO ${tenantTable(tenantSchema, 'leave_requests')} (user_id, leave_type, start_date, end_date, reason, comments, attachment_url, total_days, status, reviewed_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9) RETURNING *`,
-      [req.user!.userId, leaveType.name, req.body.startDate, req.body.endDate, req.body.reason, req.body.comments || '', req.body.attachmentUrl || '', requestedDays, approverId]
-    );
+    const requestedDays = value.halfDay ? 0.5 : calculateRequestedDays(startDate, endDate);
+    const result = await withTransaction(async (client) => {
+      const overlap = await client.query(
+        `SELECT id FROM ${tenantTable(tenantSchema, 'leave_requests')}
+         WHERE user_id = $1 AND status IN ('PENDING', 'APPROVED')
+           AND start_date <= $3 AND end_date >= $2 LIMIT 1`,
+        [req.user!.userId, startDate, endDate]
+      );
+      if (overlap.rowCount) return { error: 'You already have a pending or approved leave request that overlaps these dates.' };
 
-    await query(
-      `UPDATE ${tenantTable(tenantSchema, 'leave_balances')}
-       SET pending_days = COALESCE(pending_days, 0) + $1,
-           updated_at = NOW()
-       WHERE user_id = $2 AND leave_type_id = $3`,
-      [requestedDays, req.user!.userId, leaveType.id]
-    );
+      const balanceResult = await client.query(
+        `SELECT allocated_days, approved_days, pending_days
+         FROM ${tenantTable(tenantSchema, 'leave_balances')}
+         WHERE user_id = $1 AND leave_type_id = $2 FOR UPDATE`,
+        [req.user!.userId, leaveType.id]
+      );
+      const balance = balanceResult.rows[0] as { allocated_days: string; approved_days: string; pending_days: string } | undefined;
+      const availableDays = Number(balance?.allocated_days || 0) - Number(balance?.approved_days || 0) - Number(balance?.pending_days || 0);
+      if (!balance || availableDays < requestedDays) {
+        return { error: `Insufficient ${leaveType.name} balance. You have only ${Math.max(0, availableDays)} day(s) available.` };
+      }
 
-    res.status(201).json(leave);
+      const approverId = await resolveLeaveApprover(tenantSchema, req.user!.userId);
+      const leaveResult = await client.query(
+        `INSERT INTO ${tenantTable(tenantSchema, 'leave_requests')} (user_id, leave_type, start_date, end_date, reason, comments, attachment_url, total_days, status, reviewed_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9) RETURNING *`,
+        [req.user!.userId, leaveType.name, startDate, endDate, value.reason, value.comments || '', value.attachmentUrl || '', requestedDays, approverId]
+      );
+      await client.query(
+        `UPDATE ${tenantTable(tenantSchema, 'leave_balances')}
+         SET pending_days = COALESCE(pending_days, 0) + $1, updated_at = NOW()
+         WHERE user_id = $2 AND leave_type_id = $3`,
+        [requestedDays, req.user!.userId, leaveType.id]
+      );
+      return { leave: leaveResult.rows[0] };
+    });
+
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json(result.leave);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Failed to submit leave request' });
@@ -401,7 +511,11 @@ router.patch('/:domain/attendance/leave/:id/decision', async (req: Request, res:
 
     const decisionSchema = Joi.object({
       action: Joi.string().valid('approve', 'reject').required(),
-      reason: Joi.string().allow(''),
+      reason: Joi.when('action', {
+        is: 'reject',
+        then: Joi.string().trim().min(3).max(1000).required(),
+        otherwise: Joi.string().allow('').max(1000),
+      }),
     }).validate(req.body);
 
     if (decisionSchema.error) {
@@ -411,49 +525,124 @@ router.patch('/:domain/attendance/leave/:id/decision', async (req: Request, res:
 
     const schema = req.tenantSchema!;
     await ensureAttendanceSchema(schema);
-    const status = req.body.action === 'approve' ? 'APPROVED' : 'REJECTED';
-    const request = await queryOne<{ id: string; user_id: string; leave_type: string; total_days: string; status: string }>(
-      `UPDATE ${tenantTable(schema, 'leave_requests')}
-       SET status = $1, reviewed_by = $2, decision_reason = $3, updated_at = NOW()
-       WHERE id = $4 RETURNING *`,
-      [status, req.user!.userId, req.body.reason || '', req.params.id]
-    );
+    const result = await withTransaction(async (client) => {
+      const requestResult = await client.query(
+        `SELECT id, user_id, leave_type, total_days, status, reviewed_by
+         FROM ${tenantTable(schema, 'leave_requests')} WHERE id = $1 FOR UPDATE`,
+        [req.params.id]
+      );
+      const request = requestResult.rows[0] as { id: string; user_id: string; leave_type: string; total_days: string; status: string; reviewed_by: string | null } | undefined;
+      if (!request) return { error: 'not-found' as const };
+      if (request.user_id === req.user!.userId) return { error: 'self-review' as const };
+      if (request.status !== 'PENDING') return { error: 'not-pending' as const };
+      const elevatedApprover = ['DIRECTOR', 'PRIMARY_ADMIN', 'SUPER_ADMIN', 'VP', 'SVP', 'EVP', 'CTO', 'CXO', 'CEO']
+        .includes(req.user!.role.toUpperCase());
+      if (request.reviewed_by && request.reviewed_by !== req.user!.userId && !elevatedApprover) {
+        return { error: 'not-assigned' as const };
+      }
 
-    if (!request) {
-      res.status(404).json({ error: 'Leave request not found' });
-      return;
-    }
-
-    const leaveType = await queryOne<{ id: string; code: string; name: string }>(
-      `SELECT * FROM ${tenantTable(schema, 'leave_types')} WHERE name = $1 LIMIT 1`,
-      [request.leave_type]
-    );
-    if (leaveType) {
-      const requestedDays = Number(request.total_days || 0);
-      if (req.body.action === 'approve') {
-        await query(
+      const status = req.body.action === 'approve' ? 'APPROVED' : 'REJECTED';
+      const updatedResult = await client.query(
+        `UPDATE ${tenantTable(schema, 'leave_requests')}
+         SET status = $1, reviewed_by = $2, decision_reason = $3, updated_at = NOW()
+         WHERE id = $4 RETURNING *`,
+        [status, req.user!.userId, req.body.reason || '', req.params.id]
+      );
+      const leaveTypeResult = await client.query(
+        `SELECT id FROM ${tenantTable(schema, 'leave_types')} WHERE name = $1 LIMIT 1`,
+        [request.leave_type]
+      );
+      const leaveType = leaveTypeResult.rows[0] as { id: string } | undefined;
+      if (leaveType) {
+        const requestedDays = Number(request.total_days || 0);
+        await client.query(
           `UPDATE ${tenantTable(schema, 'leave_balances')}
-           SET approved_days = COALESCE(approved_days, 0) + $1,
-               pending_days = GREATEST(COALESCE(pending_days, 0) - $1, 0),
-               updated_at = NOW()
-           WHERE user_id = $2 AND leave_type_id = $3`,
-          [requestedDays, request.user_id, leaveType.id]
-        );
-      } else {
-        await query(
-          `UPDATE ${tenantTable(schema, 'leave_balances')}
-           SET pending_days = GREATEST(COALESCE(pending_days, 0) - $1, 0),
-               updated_at = NOW()
+           SET approved_days = ${req.body.action === 'approve' ? 'COALESCE(approved_days, 0) + $1' : 'COALESCE(approved_days, 0)'},
+               pending_days = GREATEST(COALESCE(pending_days, 0) - $1, 0), updated_at = NOW()
            WHERE user_id = $2 AND leave_type_id = $3`,
           [requestedDays, request.user_id, leaveType.id]
         );
       }
+      return { request: updatedResult.rows[0] };
+    });
+
+    if (result.error === 'not-found') {
+      res.status(404).json({ error: 'Leave request not found' });
+      return;
+    }
+    if (result.error === 'self-review') {
+      res.status(403).json({ error: 'You cannot approve or reject your own leave request.' });
+      return;
+    }
+    if (result.error === 'not-pending') {
+      res.status(409).json({ error: 'Only pending leave requests can be decided.' });
+      return;
+    }
+    if (result.error === 'not-assigned') {
+      res.status(403).json({ error: 'This leave request is assigned to another approver.' });
+      return;
     }
 
-    res.json(request);
+    res.json(result.request);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Failed to update leave request' });
+  }
+});
+
+router.patch('/:domain/attendance/leave/:id/cancel', async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    await ensureAttendanceSchema(schema);
+    const result = await withTransaction(async (client) => {
+      const requestResult = await client.query(
+        `SELECT id, user_id, leave_type, total_days, status
+         FROM ${tenantTable(schema, 'leave_requests')} WHERE id = $1 FOR UPDATE`,
+        [req.params.id]
+      );
+      const request = requestResult.rows[0] as { id: string; user_id: string; leave_type: string; total_days: string; status: string } | undefined;
+      if (!request) return { error: 'not-found' as const };
+      if (request.user_id !== req.user!.userId) return { error: 'forbidden' as const };
+      if (request.status !== 'PENDING') return { error: 'not-pending' as const };
+
+      const updatedResult = await client.query(
+        `UPDATE ${tenantTable(schema, 'leave_requests')} SET status = 'CANCELLED', updated_at = NOW()
+         WHERE id = $1 RETURNING *`,
+        [req.params.id]
+      );
+      const leaveTypeResult = await client.query(
+        `SELECT id FROM ${tenantTable(schema, 'leave_types')} WHERE name = $1 LIMIT 1`,
+        [request.leave_type]
+      );
+      const leaveType = leaveTypeResult.rows[0] as { id: string } | undefined;
+      if (leaveType) {
+        await client.query(
+          `UPDATE ${tenantTable(schema, 'leave_balances')}
+           SET pending_days = GREATEST(COALESCE(pending_days, 0) - $1, 0), updated_at = NOW()
+           WHERE user_id = $2 AND leave_type_id = $3`,
+          [Number(request.total_days || 0), request.user_id, leaveType.id]
+        );
+      }
+      return { request: updatedResult.rows[0] };
+    });
+
+    if (result.error === 'not-found') {
+      res.status(404).json({ error: 'Leave request not found' });
+      return;
+    }
+    if (result.error === 'forbidden') {
+      res.status(403).json({ error: 'You can only cancel your own leave requests.' });
+      return;
+    }
+    if (result.error === 'not-pending') {
+      res.status(409).json({ error: 'Only pending leave requests can be cancelled.' });
+      return;
+    }
+
+    res.json(result.request);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Failed to cancel leave request' });
   }
 });
 

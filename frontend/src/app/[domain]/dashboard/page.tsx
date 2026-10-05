@@ -23,6 +23,27 @@ function formatTime(value: string) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
 
+interface InternTaskSummary {
+  id: string;
+  title: string;
+  status: string;
+  priority?: string;
+  due_date?: string | null;
+  my_assignment?: { status: string } | null;
+}
+
+interface InternAttendanceSummary {
+  today: { status: string; check_in?: string | null } | null;
+  history: Array<{ id: string; date: string; status: string }>;
+}
+
+interface InternCertificateSummary {
+  id: string;
+  title: string;
+  status: string;
+  issued_at?: string | null;
+}
+
 function MetricLink({
   label, value, note, href, icon: Icon, tone,
 }: {
@@ -59,6 +80,10 @@ export default function DashboardPage({ params }: { params: { domain: string } }
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [internTasks, setInternTasks] = useState<InternTaskSummary[]>([]);
+  const [internAttendance, setInternAttendance] = useState<InternAttendanceSummary | null>(null);
+  const [internCertificates, setInternCertificates] = useState<InternCertificateSummary[]>([]);
+  const [internDataLoading, setInternDataLoading] = useState(false);
   const isIntern = user?.role === 'INTERN';
   const companyName = company?.name || params.domain;
 
@@ -79,6 +104,28 @@ export default function DashboardPage({ params }: { params: { domain: string } }
   useEffect(() => {
     if (!isIntern) void refreshData();
   }, [isIntern, refreshData]);
+
+  useEffect(() => {
+    if (!isIntern) return;
+    let active = true;
+    setInternDataLoading(true);
+    Promise.allSettled([
+      apiClient.get<InternTaskSummary[]>(`/${params.domain}/tasks`),
+      apiClient.get<InternAttendanceSummary>(`/${params.domain}/attendance`),
+      apiClient.get<InternCertificateSummary[]>(`/${params.domain}/certificates`),
+    ]).then(([taskResult, attendanceResult, certificateResult]) => {
+      if (!active) return;
+      if (taskResult.status === 'fulfilled') setInternTasks(taskResult.value);
+      if (attendanceResult.status === 'fulfilled') setInternAttendance(attendanceResult.value);
+      if (certificateResult.status === 'fulfilled') setInternCertificates(certificateResult.value);
+      if ([taskResult, attendanceResult, certificateResult].every((result) => result.status === 'rejected')) {
+        setError('Your intern dashboard could not be loaded. Please refresh and try again.');
+      }
+    }).finally(() => {
+      if (active) setInternDataLoading(false);
+    });
+    return () => { active = false; };
+  }, [apiClient, isIntern, params.domain]);
 
   const downloadReport = () => {
     if (!analytics) return;
@@ -141,6 +188,13 @@ export default function DashboardPage({ params }: { params: { domain: string } }
     ? analytics.tasks.pending + analytics.tasks.inProgress + analytics.tasks.submitted + analytics.tasks.completed + analytics.tasks.overdue
     : 0;
   const completionRate = taskTotal ? Math.round((analytics!.tasks.completed / taskTotal) * 100) : 0;
+  const personalTaskStatus = (task: InternTaskSummary) => task.my_assignment?.status || task.status;
+  const personalOpenTasks = internTasks.filter((task) => !['COMPLETED', 'APPROVED'].includes(personalTaskStatus(task)));
+  const personalCompletedTasks = internTasks.filter((task) => ['COMPLETED', 'APPROVED'].includes(personalTaskStatus(task))).length;
+  const nextDueTask = [...personalOpenTasks]
+    .filter((task) => task.due_date && !Number.isNaN(new Date(task.due_date).getTime()))
+    .sort((a, b) => new Date(a.due_date!).getTime() - new Date(b.due_date!).getTime())[0];
+  const greeting = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening';
 
   return (
     <DashboardLayout domain={params.domain}>
@@ -148,8 +202,8 @@ export default function DashboardPage({ params }: { params: { domain: string } }
         <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 md:flex-row md:items-end md:justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-700">{companyName} · {params.domain}</p>
-            <h2 className="mt-1 text-2xl font-bold text-slate-950">Company overview</h2>
-            <p className="mt-1 text-sm text-slate-500">Workforce, operations, and items that need attention.</p>
+            <h2 className="mt-1 text-2xl font-bold text-slate-950">{isIntern ? 'My internship' : 'Company overview'}</h2>
+            <p className="mt-1 text-sm text-slate-500">{isIntern ? 'A clear view of your progress and what’s next.' : 'Workforce, operations, and items that need attention.'}</p>
           </div>
           {!isIntern && (
             <div className="flex flex-wrap items-center gap-2">
@@ -167,11 +221,68 @@ export default function DashboardPage({ params }: { params: { domain: string } }
         </header>
 
         {isIntern ? (
-          <section className="grid gap-4 sm:grid-cols-3">
-            <div className="card p-5"><p className="text-sm text-slate-500">My Intern ID</p><p className="mt-2 text-xl font-semibold text-slate-950">{user?.internId || 'Not assigned'}</p></div>
-            <div className="card p-5"><p className="text-sm text-slate-500">Role</p><p className="mt-2 text-xl font-semibold text-slate-950">Intern</p></div>
-            <div className="card p-5"><p className="text-sm text-slate-500">Company portal</p><p className="mt-2 text-xl font-semibold text-slate-950">{companyName}</p></div>
-          </section>
+          <div className="space-y-6">
+            <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 px-6 py-8 text-white shadow-lg sm:px-8">
+              <div className="pointer-events-none absolute -right-10 -top-20 h-64 w-64 rounded-full bg-teal-400/10 blur-3xl" />
+              <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-end">
+                <div>
+                  <p className="text-sm font-medium text-teal-200">{companyName} · Intern workspace</p>
+                  <h2 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">{greeting}, {user?.firstName || 'there'}.</h2>
+                  <p className="mt-2 max-w-xl text-sm leading-6 text-slate-300">Your internship progress, daily check-in, and next priorities—all in one place.</p>
+                </div>
+                <div className="rounded-2xl border border-white/15 bg-white/10 px-4 py-3 backdrop-blur">
+                  <p className="text-xs font-medium uppercase tracking-wider text-slate-300">Intern ID</p>
+                  <p className="mt-1 text-lg font-semibold">{user?.internId || 'Pending assignment'}</p>
+                </div>
+              </div>
+            </section>
+
+            {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
+
+            <section aria-label="My internship overview" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <Link href={`/${params.domain}/tasks`} className="card group transition hover:-translate-y-0.5 hover:shadow-md">
+                <div className="flex items-center justify-between"><span className="rounded-xl bg-amber-50 p-3 text-amber-700"><ClipboardList className="h-5 w-5" /></span><ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-amber-700" /></div>
+                <p className="mt-5 text-sm font-medium text-slate-500">Open tasks</p><p className="mt-1 text-3xl font-bold text-slate-950">{internDataLoading ? '—' : personalOpenTasks.length}</p>
+                <p className="mt-1 text-xs text-slate-500">{personalCompletedTasks} completed so far</p>
+              </Link>
+              <Link href={`/${params.domain}/attendance`} className="card group transition hover:-translate-y-0.5 hover:shadow-md">
+                <div className="flex items-center justify-between"><span className="rounded-xl bg-emerald-50 p-3 text-emerald-700"><Clock3 className="h-5 w-5" /></span><ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-700" /></div>
+                <p className="mt-5 text-sm font-medium text-slate-500">Today&apos;s attendance</p><p className="mt-1 text-xl font-bold text-slate-950">{internAttendance?.today?.status?.replace(/_/g, ' ') || (internDataLoading ? 'Loading…' : 'Not checked in')}</p>
+                <p className="mt-1 text-xs text-slate-500">{internAttendance?.today?.check_in ? `Checked in ${formatTime(internAttendance.today.check_in)}` : 'Open attendance to check in'}</p>
+              </Link>
+              <Link href={`/${params.domain}/tasks`} className="card group transition hover:-translate-y-0.5 hover:shadow-md">
+                <div className="flex items-center justify-between"><span className="rounded-xl bg-blue-50 p-3 text-blue-700"><CalendarClock className="h-5 w-5" /></span><ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-blue-700" /></div>
+                <p className="mt-5 text-sm font-medium text-slate-500">Next due date</p><p className="mt-1 text-xl font-bold text-slate-950">{nextDueTask ? formatDate(nextDueTask.due_date) : 'Nothing due'}</p>
+                <p className="mt-1 truncate text-xs text-slate-500">{nextDueTask?.title || 'You’re all caught up'}</p>
+              </Link>
+              <Link href={`/${params.domain}/certificates`} className="card group transition hover:-translate-y-0.5 hover:shadow-md">
+                <div className="flex items-center justify-between"><span className="rounded-xl bg-violet-50 p-3 text-violet-700"><Award className="h-5 w-5" /></span><ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-violet-700" /></div>
+                <p className="mt-5 text-sm font-medium text-slate-500">Certificates</p><p className="mt-1 text-3xl font-bold text-slate-950">{internDataLoading ? '—' : internCertificates.length}</p>
+                <p className="mt-1 text-xs text-slate-500">Recognition earned</p>
+              </Link>
+            </section>
+
+            <section className="grid gap-6 xl:grid-cols-[1.4fr_0.6fr]">
+              <div className="card overflow-hidden p-0">
+                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+                  <div><h3 className="font-semibold text-slate-900">Your priorities</h3><p className="mt-1 text-sm text-slate-500">Stay on top of assigned work and deadlines.</p></div>
+                  <Link href={`/${params.domain}/tasks`} className="inline-flex items-center gap-1 text-sm font-semibold text-teal-800 hover:text-teal-950">All tasks <ArrowUpRight className="h-4 w-4" /></Link>
+                </div>
+                {personalOpenTasks.length ? <div className="divide-y divide-slate-100">{personalOpenTasks.slice(0, 5).map((task) => (
+                  <Link key={task.id} href={`/${params.domain}/tasks`} className="flex items-center justify-between gap-4 px-5 py-4 transition hover:bg-slate-50 sm:px-6">
+                    <div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{task.title}</p><p className="mt-1 text-xs text-slate-500">{task.priority || 'MEDIUM'} priority · Due {formatDate(task.due_date)}</p></div>
+                    <span className="shrink-0 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{personalTaskStatus(task).replace(/_/g, ' ')}</span>
+                  </Link>
+                ))}</div> : <div className="px-6 py-10 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-emerald-600" /><p className="mt-3 font-semibold text-slate-900">{internDataLoading ? 'Loading your tasks…' : 'You’re all caught up'}</p><p className="mt-1 text-sm text-slate-500">New assignments will appear here.</p></div>}
+              </div>
+
+              <div className="card">
+                <div className="flex items-center justify-between"><div><h3 className="font-semibold text-slate-900">Recent attendance</h3><p className="mt-1 text-sm text-slate-500">Your latest check-in history.</p></div><Clock3 className="h-5 w-5 text-slate-400" /></div>
+                {internAttendance?.history?.length ? <div className="mt-4 divide-y divide-slate-100">{internAttendance.history.slice(0, 5).map((record) => <div key={record.id} className="flex items-center justify-between gap-3 py-3"><span className="text-sm text-slate-700">{formatDate(record.date)}</span><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{record.status.replace(/_/g, ' ')}</span></div>)}</div> : <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">{internDataLoading ? 'Loading attendance…' : 'No attendance history yet.'}</p>}
+                <Link href={`/${params.domain}/attendance`} className="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-teal-800 hover:text-teal-950">Open attendance <ArrowUpRight className="h-4 w-4" /></Link>
+              </div>
+            </section>
+          </div>
         ) : error ? (
           <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-rose-200 bg-rose-50 p-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3"><CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" /><div><p className="font-semibold text-rose-900">Dashboard data unavailable</p><p className="mt-1 text-sm text-rose-800">{error}</p></div></div>

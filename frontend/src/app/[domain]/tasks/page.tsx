@@ -4,7 +4,7 @@ import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { API_BASE } from '@/lib/api';
-import { CalendarClock, CheckCircle2, ClipboardList, Plus, Users } from 'lucide-react';
+import { ArrowUpRight, CalendarClock, CheckCircle2, ClipboardList, Plus, Search, Users } from 'lucide-react';
 
 interface Task {
   id: string;
@@ -118,6 +118,8 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
   const [isCreating, setIsCreating] = useState(false);
   const [formError, setFormError] = useState('');
   const [formSuccess, setFormSuccess] = useState('');
+  const [taskSearch, setTaskSearch] = useState('');
+  const [taskFilter, setTaskFilter] = useState('ALL');
   const normalizedRole = user?.role?.toUpperCase() || '';
   const isIntern = normalizedRole === 'INTERN';
   const canAssignTasks = ['TEAM_LEAD', 'MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN'].includes(normalizedRole);
@@ -406,6 +408,23 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
     OVERDUE: 'bg-red-100 text-red-700',
   };
 
+  const getTaskStatus = (task: Task) => isIntern ? task.my_assignment?.status || task.status : task.status;
+  const internTaskCounts = {
+    open: tasks.filter((task) => !['COMPLETED', 'APPROVED'].includes(getTaskStatus(task))).length,
+    inProgress: tasks.filter((task) => ['IN_PROGRESS', 'RESUBMITTED', 'CHANGES_REQUIRED'].includes(getTaskStatus(task))).length,
+    submitted: tasks.filter((task) => ['SUBMITTED', 'UNDER_REVIEW'].includes(getTaskStatus(task))).length,
+    completed: tasks.filter((task) => ['COMPLETED', 'APPROVED'].includes(getTaskStatus(task))).length,
+  };
+  const visibleTasks = tasks.filter((task) => {
+    const status = getTaskStatus(task);
+    const matchesFilter = taskFilter === 'ALL'
+      || taskFilter === 'OPEN' && !['COMPLETED', 'APPROVED'].includes(status)
+      || taskFilter === 'IN_PROGRESS' && ['IN_PROGRESS', 'RESUBMITTED', 'CHANGES_REQUIRED'].includes(status)
+      || taskFilter === 'SUBMITTED' && ['SUBMITTED', 'UNDER_REVIEW'].includes(status)
+      || taskFilter === 'COMPLETED' && ['COMPLETED', 'APPROVED'].includes(status);
+    return matchesFilter && `${task.title} ${task.description || ''}`.toLowerCase().includes(taskSearch.trim().toLowerCase());
+  });
+
   const formatAssignmentStatus = (status?: string | null) => {
     if (!status) return 'Not started';
     return status.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -454,15 +473,26 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
   return (
     <DashboardLayout domain={params.domain}>
       <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        <div><p className="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-600">Work coordination</p><h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Tasks</h2><p className="mt-2 text-sm text-slate-500">Plan assignments, share resources, and track progress from one focused workspace.</p></div>
-        <div className="flex items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm font-semibold text-cyan-800"><ClipboardList className="h-5 w-5" />{tasks.length} total tasks</div>
+        <div><p className="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-700">{isIntern ? 'Intern workspace' : 'Work coordination'}</p><h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">{isIntern ? 'My tasks' : 'Tasks'}</h2><p className="mt-2 text-sm text-slate-500">{isIntern ? 'Review your assignments, follow due dates, and submit completed work.' : 'Plan assignments, share resources, and track progress from one focused workspace.'}</p></div>
+        <div className="flex items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm font-semibold text-cyan-800"><ClipboardList className="h-5 w-5" />{tasks.length} {isIntern ? 'assignments' : 'total tasks'}</div>
       </div>
 
-      <div className="mb-6 grid gap-3 sm:grid-cols-3">
+      {isIntern ? (
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            { label: 'Open', value: internTaskCounts.open, tone: 'border-l-cyan-500', iconTone: 'bg-cyan-50 text-cyan-700', icon: <ClipboardList className="h-5 w-5" /> },
+            { label: 'In progress', value: internTaskCounts.inProgress, tone: 'border-l-blue-500', iconTone: 'bg-blue-50 text-blue-700', icon: <CalendarClock className="h-5 w-5" /> },
+            { label: 'Awaiting review', value: internTaskCounts.submitted, tone: 'border-l-violet-500', iconTone: 'bg-violet-50 text-violet-700', icon: <Users className="h-5 w-5" /> },
+            { label: 'Completed', value: internTaskCounts.completed, tone: 'border-l-emerald-500', iconTone: 'bg-emerald-50 text-emerald-700', icon: <CheckCircle2 className="h-5 w-5" /> },
+          ].map((metric) => <div key={metric.label} className={`card flex items-center gap-4 border-l-4 ${metric.tone} p-4`}><div className={`rounded-xl p-3 ${metric.iconTone}`}>{metric.icon}</div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{metric.label}</p><p className="mt-1 text-2xl font-bold text-slate-900">{metric.value}</p></div></div>)}
+        </div>
+      ) : (
+        <div className="mb-6 grid gap-3 sm:grid-cols-3">
         <div className="card flex items-center gap-4 border-l-4 border-l-cyan-500 p-4"><div className="rounded-xl bg-cyan-50 p-3 text-cyan-600"><ClipboardList className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">All tasks</p><p className="text-2xl font-bold text-slate-900">{tasks.length}</p></div></div>
         <div className="card flex items-center gap-4 border-l-4 border-l-emerald-500 p-4"><div className="rounded-xl bg-emerald-50 p-3 text-emerald-600"><CheckCircle2 className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Completed</p><p className="text-2xl font-bold text-slate-900">{tasks.filter((task) => task.status === 'COMPLETED').length}</p></div></div>
         <div className="card flex items-center gap-4 border-l-4 border-l-violet-500 p-4"><div className="rounded-xl bg-violet-50 p-3 text-violet-600"><Users className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Assignments</p><p className="text-2xl font-bold text-slate-900">{tasks.reduce((total, task) => total + (task.assignment_count || 0), 0)}</p></div></div>
-      </div>
+        </div>
+      )}
       {canAssignTasks && (
         <form onSubmit={handleCreateTask} className="card mb-6 space-y-5 border-t-4 border-t-cyan-500">
           <div className="flex items-center justify-between">
@@ -561,26 +591,51 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
         </form>
       )}
 
+      {isIntern && (
+        <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Filter tasks">
+            {[
+              ['ALL', 'All'],
+              ['OPEN', 'Open'],
+              ['IN_PROGRESS', 'In progress'],
+              ['SUBMITTED', 'In review'],
+              ['COMPLETED', 'Completed'],
+            ].map(([value, label]) => <button key={value} type="button" onClick={() => setTaskFilter(value)} className={`rounded-xl px-3 py-2 text-sm font-semibold transition ${taskFilter === value ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{label}</button>)}
+          </div>
+          <label className="relative block w-full sm:max-w-xs">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input className="input-field py-2 pl-9" value={taskSearch} onChange={(event) => setTaskSearch(event.target.value)} placeholder="Search your tasks" aria-label="Search tasks" />
+          </label>
+        </div>
+      )}
+
       <div className="space-y-4">
-        {tasks.map((task) => (
-          <div key={task.id} className="card space-y-4 border-l-4 border-l-cyan-500">
+        {visibleTasks.map((task) => {
+          const currentStatus = getTaskStatus(task);
+          const dueDate = task.due_date ? new Date(task.due_date) : null;
+          const isOverdue = !!dueDate && !Number.isNaN(dueDate.getTime()) && dueDate.getTime() < new Date().setHours(0, 0, 0, 0) && !['COMPLETED', 'APPROVED'].includes(currentStatus);
+          return (
+          <div key={task.id} className={`card space-y-4 ${isIntern ? 'border-slate-200' : 'border-l-4 border-l-cyan-500'}`}>
             <div className="flex items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-lg font-bold text-slate-900">{task.title}</h3>
                 <p className="mt-1 text-sm text-slate-600">{task.description}</p>
                 {task.instructions && <p className="text-sm text-gray-700 mt-2">Instructions: {task.instructions}</p>}
                 {!isIntern && task.assignee_name && (
                   <p className="text-xs text-gray-400 mt-1">Assigned to: {task.assignee_name}</p>
                 )}
-                <p className="text-xs text-gray-500 mt-2">Priority: {task.priority || 'MEDIUM'} • Start: {task.start_date ? new Date(task.start_date).toLocaleDateString() : '—'} • Due: {task.due_date ? new Date(task.due_date).toLocaleDateString() : '—'} • Attachments: {task.attachment_count || 0}</p>
+                {isIntern ? (
+                  <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                    <span className={`rounded-full px-2.5 py-1 font-semibold ${isOverdue ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600'}`}>{isOverdue ? `Overdue · ${dueDate?.toLocaleDateString()}` : `Due ${dueDate ? dueDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'date not set'}`}</span>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-600">{task.priority || 'MEDIUM'} priority</span>
+                    {!!task.attachment_count && <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-600">{task.attachment_count} resource{task.attachment_count === 1 ? '' : 's'}</span>}
+                  </div>
+                ) : <p className="text-xs text-gray-500 mt-2">Priority: {task.priority || 'MEDIUM'} • Start: {task.start_date ? new Date(task.start_date).toLocaleDateString() : '—'} • Due: {task.due_date ? new Date(task.due_date).toLocaleDateString() : '—'} • Attachments: {task.attachment_count || 0}</p>}
               </div>
               <div className="flex items-center gap-3">
-                <span className={`px-2 py-1 rounded text-xs font-medium ${statusColor[task.status] || 'bg-gray-100'}`}>
-                  {task.status}
+                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${statusColor[currentStatus] || 'bg-gray-100'}`}>
+                  {formatAssignmentStatus(currentStatus)}
                 </span>
-                {isIntern && task.my_assignment && ['ASSIGNED', 'NOT_STARTED', 'IN_PROGRESS', 'CHANGES_REQUIRED', 'RESUBMITTED'].includes(task.my_assignment.status) && (
-                  <button onClick={() => submitTask(task.id)} className="btn-primary text-sm py-1.5 px-3">Submit</button>
-                )}
               </div>
             </div>
 
@@ -743,8 +798,8 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
               </div>
             )}
           </div>
-        ))}
-        {tasks.length === 0 && <div className="card text-gray-500 text-center py-8">No tasks assigned</div>}
+        )})}
+        {visibleTasks.length === 0 && <div className="card py-12 text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500"><ClipboardList className="h-6 w-6" /></div><h3 className="mt-4 font-semibold text-slate-900">{tasks.length === 0 ? 'No tasks assigned yet' : 'No matching tasks'}</h3><p className="mt-1 text-sm text-slate-500">{tasks.length === 0 ? 'Your mentor’s assignments will show up here when they’re ready.' : 'Try another status filter or search term.'}</p></div>}
       </div>
 
       {preview && (

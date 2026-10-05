@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import Joi from 'joi';
 import { query, queryOne, tenantTable } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
@@ -14,10 +14,12 @@ const certSchema = Joi.object({
 });
 
 const templateSchema = Joi.object({
-  name: Joi.string().required(),
-  title: Joi.string().required(),
-  body: Joi.string().required(),
+  name: Joi.string().trim().min(2).max(255).required(),
+  title: Joi.string().trim().min(2).max(255).required(),
+  body: Joi.string().trim().min(1).max(10000).required(),
   footer: Joi.string().allow('', null),
+  scope: Joi.string().valid('PLATFORM', 'COMPANY', 'PLATFORM_OVERRIDE'),
+  companyDomain: Joi.string().trim().max(255),
 });
 
 const issueSchema = Joi.object({
@@ -42,7 +44,115 @@ function renderCertificateText(
     .replace(/{{company_name}}/gi, companyName);
 }
 
-router.use('/:domain/certificates', authenticate, resolveTenant, requireSameTenant);
+interface CertificateTemplate {
+  id: string;
+  name: string;
+  title: string;
+  body: string;
+  footer: string | null;
+  scope: 'PLATFORM' | 'COMPANY' | 'PLATFORM_OVERRIDE';
+  source_platform_template_id: string | null;
+  is_deleted: boolean;
+  company_domain?: string | null;
+  company_name?: string | null;
+}
+
+const templateMigrations = new Map<string, Promise<void>>();
+
+function ensureCertificateTemplateTables(schema: string): Promise<void> {
+  const existing = templateMigrations.get(schema);
+  if (existing) return existing;
+
+  const migration = (async () => {
+    await query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
+    await query(`
+      CREATE TABLE IF NOT EXISTS public.platform_certificate_templates (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        name VARCHAR(255) NOT NULL,
+        title VARCHAR(255) NOT NULL,
+        body TEXT NOT NULL,
+        footer TEXT,
+        created_by UUID,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await query(`
+      CREATE TABLE IF NOT EXISTS ${tenantTable(schema, 'certificate_templates')} (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        name VARCHAR(255) NOT NULL,
+        title VARCHAR(255) NOT NULL,
+        body TEXT NOT NULL,
+        footer TEXT,
+        is_default BOOLEAN DEFAULT false,
+        created_by UUID,
+        source_platform_template_id UUID,
+        is_deleted BOOLEAN NOT NULL DEFAULT false,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await query(`ALTER TABLE ${tenantTable(schema, 'certificate_templates')} ADD COLUMN IF NOT EXISTS source_platform_template_id UUID`);
+    await query(`ALTER TABLE ${tenantTable(schema, 'certificate_templates')} ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false`);
+    await query(`CREATE UNIQUE INDEX IF NOT EXISTS certificate_templates_platform_source_idx ON ${tenantTable(schema, 'certificate_templates')} (source_platform_template_id) WHERE source_platform_template_id IS NOT NULL`);
+  })().catch((error: unknown) => {
+    templateMigrations.delete(schema);
+    throw error;
+  });
+  templateMigrations.set(schema, migration);
+  return migration;
+}
+
+function isPlatformAdmin(req: Request): boolean {
+  return req.user?.role?.toUpperCase() === 'PLATFORM_ADMIN';
+}
+
+function canManageTemplates(req: Request): boolean {
+  const role = req.user?.role?.toUpperCase();
+  return role === 'PLATFORM_ADMIN' || ['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(role || '')
+    || Boolean(req.user?.permissions?.includes('MANAGE_CERTIFICATE_TEMPLATES'));
+}
+
+function canIssueCertificates(req: Request): boolean {
+  const role = req.user?.role?.toUpperCase();
+  return role === 'PLATFORM_ADMIN' || ['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(role || '')
+    || Boolean(req.user?.permissions?.includes('ISSUE_CERTIFICATES'));
+}
+
+function requireCertificateTenant(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user || !req.tenantSchema) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (!isPlatformAdmin(req) && req.user.schemaName !== req.tenantSchema) {
+    res.status(403).json({ error: 'Tenant access denied' });
+    return;
+  }
+  next();
+}
+
+async function resolveCompanyDomain(domain: string) {
+  return queryOne<{ schema_name: string; domain: string; name: string }>(
+    `SELECT schema_name, domain, name FROM public.companies WHERE domain = $1 AND status = 'ACTIVE'`,
+    [domain]
+  );
+}
+
+async function tenantTemplateRows(schema: string, domain: string, companyName: string): Promise<CertificateTemplate[]> {
+  await ensureCertificateTemplateTables(schema);
+  const rows = await query<Omit<CertificateTemplate, 'scope'> & { source_platform_template_id: string | null }>(
+    `SELECT id, name, title, body, footer, source_platform_template_id, is_deleted, created_at, updated_at
+     FROM ${tenantTable(schema, 'certificate_templates')} ORDER BY created_at DESC`
+  );
+  return rows.map((row) => ({
+    ...row,
+    scope: row.source_platform_template_id ? 'PLATFORM_OVERRIDE' : 'COMPANY',
+    company_domain: domain,
+    company_name: companyName,
+  }));
+}
+
+router.use('/:domain/certificates', authenticate, resolveTenant, requireCertificateTenant);
 
 router.get('/:domain/certificates', async (req: Request, res: Response) => {
   try {
@@ -73,19 +183,67 @@ router.get('/:domain/certificates', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/:domain/certificates/templates', requireMinRole('SUPER_ADMIN'), async (req: Request, res: Response) => {
+router.get('/:domain/certificates/templates', async (req: Request, res: Response) => {
   try {
-    const schema = req.tenantSchema!;
-    const templates = await query(
-      `SELECT * FROM ${tenantTable(schema, 'certificate_templates')} ORDER BY created_at DESC`
+    await ensureCertificateTemplateTables(req.tenantSchema!);
+    const platformTemplates = await query<Omit<CertificateTemplate, 'scope' | 'source_platform_template_id' | 'is_deleted'>>(
+      `SELECT id, name, title, body, footer, created_at, updated_at
+       FROM public.platform_certificate_templates ORDER BY created_at DESC`
     );
-    res.json(templates);
+    let companyTemplates: CertificateTemplate[];
+    if (isPlatformAdmin(req)) {
+      const companies = await query<{ schema_name: string; domain: string; name: string }>(
+        `SELECT schema_name, domain, name FROM public.companies ORDER BY name`
+      );
+      companyTemplates = (await Promise.all(companies.map((company) =>
+        tenantTemplateRows(company.schema_name, company.domain, company.name)
+      ))).flat().filter((template) => !template.is_deleted);
+    } else {
+      companyTemplates = await tenantTemplateRows(req.tenantSchema!, req.company?.domain || req.params.domain, req.company?.name || req.params.domain);
+    }
+
+    if (isPlatformAdmin(req)) {
+      res.json([
+        ...platformTemplates.map((template) => ({
+          ...template,
+          scope: 'PLATFORM' as const,
+          source_platform_template_id: null,
+          is_deleted: false,
+          company_domain: null,
+          company_name: null,
+        })),
+        ...companyTemplates,
+      ]);
+      return;
+    }
+
+    const overrides = new Map(companyTemplates
+      .filter((template) => template.source_platform_template_id)
+      .map((template) => [template.source_platform_template_id!, template]));
+    const hiddenPlatformIds = new Set(companyTemplates
+      .filter((template) => template.source_platform_template_id && template.is_deleted)
+      .map((template) => template.source_platform_template_id!));
+    const visiblePlatformTemplates = platformTemplates
+      .filter((template) => !hiddenPlatformIds.has(template.id))
+      .map((template) => overrides.get(template.id) || {
+        ...template,
+        scope: 'PLATFORM' as const,
+        source_platform_template_id: null,
+        is_deleted: false,
+        company_domain: null,
+        company_name: null,
+      });
+    res.json([
+      ...visiblePlatformTemplates,
+      ...companyTemplates.filter((template) => !template.source_platform_template_id && !template.is_deleted),
+    ]);
   } catch (err) {
+    console.error('Certificate template fetch failed:', err);
     res.status(500).json({ error: 'Failed to fetch certificate templates' });
   }
 });
 
-router.post('/:domain/certificates/templates', requireMinRole('SUPER_ADMIN'), async (req: Request, res: Response) => {
+router.post('/:domain/certificates/templates', async (req: Request, res: Response) => {
   try {
     const { error, value } = templateSchema.validate(req.body);
     if (error) {
@@ -93,51 +251,224 @@ router.post('/:domain/certificates/templates', requireMinRole('SUPER_ADMIN'), as
       return;
     }
 
-    const schema = req.tenantSchema!;
+    if (!canManageTemplates(req)) {
+      res.status(403).json({ error: 'Certificate template management permission required' });
+      return;
+    }
+    await ensureCertificateTemplateTables(req.tenantSchema!);
 
-    try {
+    const platformScope = value.scope === 'PLATFORM';
+    if (platformScope && !isPlatformAdmin(req)) {
+      res.status(403).json({ error: 'Only platform admins can create shared default templates' });
+      return;
+    }
+
+    if (platformScope) {
       const template = await queryOne(
-        `INSERT INTO ${tenantTable(schema, 'certificate_templates')} (name, title, body, footer, created_by)
-         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+        `INSERT INTO public.platform_certificate_templates (name, title, body, footer, created_by)
+         VALUES ($1, $2, $3, $4, $5) RETURNING *, 'PLATFORM' AS scope`,
         [value.name, value.title, value.body, value.footer || null, req.user!.userId]
       );
-
       res.status(201).json(template);
-    } catch (err) {
-      if (err instanceof Error && /relation .*certificate_templates.* does not exist/i.test(err.message)) {
-        await query(`CREATE TABLE IF NOT EXISTS ${tenantTable(schema, 'certificate_templates')} (
-          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-          name VARCHAR(255) NOT NULL,
-          title VARCHAR(255) NOT NULL,
-          body TEXT NOT NULL,
-          footer TEXT,
-          is_default BOOLEAN DEFAULT false,
-          created_by UUID,
-          created_at TIMESTAMPTZ DEFAULT NOW(),
-          updated_at TIMESTAMPTZ DEFAULT NOW()
-        )`);
+      return;
+    }
 
-        const template = await queryOne(
-          `INSERT INTO ${tenantTable(schema, 'certificate_templates')} (name, title, body, footer, created_by)
-           VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-          [value.name, value.title, value.body, value.footer || null, req.user!.userId]
-        );
-
-        res.status(201).json(template);
+    let schema = req.tenantSchema!;
+    let companyDomain = req.company?.domain || req.params.domain;
+    let companyName = req.company?.name || req.params.domain;
+    if (isPlatformAdmin(req) && value.companyDomain) {
+      const targetCompany = await resolveCompanyDomain(value.companyDomain);
+      if (!targetCompany) {
+        res.status(404).json({ error: 'Company not found or not active' });
         return;
       }
-
-      console.error('Certificate template creation failed:', err);
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create certificate template' });
+      schema = targetCompany.schema_name;
+      companyDomain = targetCompany.domain;
+      companyName = targetCompany.name;
     }
+    await ensureCertificateTemplateTables(schema);
+    const template = await queryOne(
+      `INSERT INTO ${tenantTable(schema, 'certificate_templates')} (name, title, body, footer, created_by)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *, 'COMPANY' AS scope, $6::text AS company_domain, $7::text AS company_name`,
+      [value.name, value.title, value.body, value.footer || null, req.user!.userId, companyDomain, companyName]
+    );
+    res.status(201).json(template);
   } catch (err) {
     console.error('Certificate template request failed:', err);
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create certificate template' });
+    res.status(500).json({ error: 'Failed to create certificate template' });
   }
 });
 
-router.post('/:domain/certificates/issue', requireMinRole('SUPER_ADMIN'), async (req: Request, res: Response) => {
+router.patch('/:domain/certificates/templates/:id', async (req: Request, res: Response) => {
   try {
+    if (!canManageTemplates(req)) {
+      res.status(403).json({ error: 'Certificate template management permission required' });
+      return;
+    }
+    await ensureCertificateTemplateTables(req.tenantSchema!);
+    const { error, value } = templateSchema.validate(req.body);
+    if (error) {
+      res.status(400).json({ error: error.details[0].message });
+      return;
+    }
+
+    const scope = value.scope || 'COMPANY';
+    if (scope === 'PLATFORM' && isPlatformAdmin(req)) {
+      const template = await queryOne(
+        `UPDATE public.platform_certificate_templates
+         SET name = $1, title = $2, body = $3, footer = $4, updated_at = NOW()
+         WHERE id = $5 RETURNING *, 'PLATFORM' AS scope`,
+        [value.name, value.title, value.body, value.footer || null, req.params.id]
+      );
+      if (!template) {
+        res.status(404).json({ error: 'Platform certificate template not found' });
+        return;
+      }
+      res.json(template);
+      return;
+    }
+
+    if (scope === 'PLATFORM' && !isPlatformAdmin(req)) {
+      await ensureCertificateTemplateTables(req.tenantSchema!);
+      const template = await queryOne(
+        `INSERT INTO ${tenantTable(req.tenantSchema!, 'certificate_templates')}
+           (name, title, body, footer, created_by, source_platform_template_id, is_deleted)
+         SELECT $1, $2, $3, $4, $5, platform_template.id, false
+         FROM public.platform_certificate_templates platform_template
+         WHERE platform_template.id = $6
+         ON CONFLICT (source_platform_template_id) WHERE source_platform_template_id IS NOT NULL
+         DO UPDATE SET name = EXCLUDED.name, title = EXCLUDED.title, body = EXCLUDED.body,
+                       footer = EXCLUDED.footer, is_deleted = false, updated_at = NOW()
+         RETURNING *, 'PLATFORM_OVERRIDE' AS scope`,
+        [value.name, value.title, value.body, value.footer || null, req.user!.userId, req.params.id]
+      );
+      if (!template) {
+        res.status(404).json({ error: 'Platform certificate template not found' });
+        return;
+      }
+      res.json(template);
+      return;
+    }
+
+    let schema = req.tenantSchema!;
+    let companyDomain = req.company?.domain || req.params.domain;
+    let companyName = req.company?.name || req.params.domain;
+    if (isPlatformAdmin(req) && value.companyDomain) {
+      const targetCompany = await resolveCompanyDomain(value.companyDomain);
+      if (!targetCompany) {
+        res.status(404).json({ error: 'Company not found or not active' });
+        return;
+      }
+      schema = targetCompany.schema_name;
+      companyDomain = targetCompany.domain;
+      companyName = targetCompany.name;
+    } else if (!isPlatformAdmin(req) && value.companyDomain && value.companyDomain !== companyDomain) {
+      res.status(403).json({ error: 'You can only manage templates for your company' });
+      return;
+    }
+    await ensureCertificateTemplateTables(schema);
+    const template = await queryOne(
+      `UPDATE ${tenantTable(schema, 'certificate_templates')}
+       SET name = $1, title = $2, body = $3, footer = $4, updated_at = NOW()
+       WHERE id = $5 AND is_deleted = false
+       RETURNING *, CASE WHEN source_platform_template_id IS NULL THEN 'COMPANY' ELSE 'PLATFORM_OVERRIDE' END AS scope,
+                 $6::text AS company_domain, $7::text AS company_name`,
+      [value.name, value.title, value.body, value.footer || null, req.params.id, companyDomain, companyName]
+    );
+    if (!template) {
+      res.status(404).json({ error: 'Company certificate template not found' });
+      return;
+    }
+    res.json(template);
+  } catch (err) {
+    console.error('Certificate template update failed:', err);
+    res.status(500).json({ error: 'Failed to update certificate template' });
+  }
+});
+
+router.delete('/:domain/certificates/templates/:id', async (req: Request, res: Response) => {
+  try {
+    if (!canManageTemplates(req)) {
+      res.status(403).json({ error: 'Certificate template management permission required' });
+      return;
+    }
+    await ensureCertificateTemplateTables(req.tenantSchema!);
+    const scope = String(req.query.scope || 'COMPANY');
+    if (scope === 'PLATFORM' && isPlatformAdmin(req)) {
+      const result = await query(`DELETE FROM public.platform_certificate_templates WHERE id = $1 RETURNING id`, [req.params.id]);
+      if (!result.length) {
+        res.status(404).json({ error: 'Platform certificate template not found' });
+        return;
+      }
+      res.json({ success: true });
+      return;
+    }
+
+    if (scope === 'PLATFORM' && !isPlatformAdmin(req)) {
+      await ensureCertificateTemplateTables(req.tenantSchema!);
+      const result = await query(
+        `INSERT INTO ${tenantTable(req.tenantSchema!, 'certificate_templates')}
+           (name, title, body, footer, created_by, source_platform_template_id, is_deleted)
+         SELECT name, title, body, footer, $1, id, true
+         FROM public.platform_certificate_templates WHERE id = $2
+         ON CONFLICT (source_platform_template_id) WHERE source_platform_template_id IS NOT NULL
+         DO UPDATE SET is_deleted = true, updated_at = NOW()
+         RETURNING id`,
+        [req.user!.userId, req.params.id]
+      );
+      if (!result.length) {
+        res.status(404).json({ error: 'Platform certificate template not found' });
+        return;
+      }
+      res.json({ success: true });
+      return;
+    }
+
+    let schema = req.tenantSchema!;
+    let companyDomain = req.company?.domain || req.params.domain;
+    if (isPlatformAdmin(req) && typeof req.query.companyDomain === 'string') {
+      const targetCompany = await resolveCompanyDomain(req.query.companyDomain);
+      if (!targetCompany) {
+        res.status(404).json({ error: 'Company not found or not active' });
+        return;
+      }
+      schema = targetCompany.schema_name;
+      companyDomain = targetCompany.domain;
+    } else if (!isPlatformAdmin(req) && typeof req.query.companyDomain === 'string' && req.query.companyDomain !== companyDomain) {
+      res.status(403).json({ error: 'You can only manage templates for your company' });
+      return;
+    }
+    await ensureCertificateTemplateTables(schema);
+    const template = await queryOne<{ id: string; source_platform_template_id: string | null }>(
+      `SELECT id, source_platform_template_id FROM ${tenantTable(schema, 'certificate_templates')} WHERE id = $1 AND is_deleted = false`,
+      [req.params.id]
+    );
+    if (!template) {
+      res.status(404).json({ error: 'Company certificate template not found' });
+      return;
+    }
+    if (template.source_platform_template_id && !isPlatformAdmin(req)) {
+      await query(
+        `UPDATE ${tenantTable(schema, 'certificate_templates')} SET is_deleted = true, updated_at = NOW() WHERE id = $1`,
+        [template.id]
+      );
+    } else {
+      await query(`DELETE FROM ${tenantTable(schema, 'certificate_templates')} WHERE id = $1`, [template.id]);
+    }
+    res.json({ success: true, companyDomain });
+  } catch (err) {
+    console.error('Certificate template deletion failed:', err);
+    res.status(500).json({ error: 'Failed to delete certificate template' });
+  }
+});
+
+router.post('/:domain/certificates/issue', async (req: Request, res: Response) => {
+  try {
+    if (!canIssueCertificates(req)) {
+      res.status(403).json({ error: 'Certificate issuance permission required' });
+      return;
+    }
     const { error, value } = issueSchema.validate(req.body);
     if (error) {
       res.status(400).json({ error: error.details[0].message });
@@ -145,10 +476,23 @@ router.post('/:domain/certificates/issue', requireMinRole('SUPER_ADMIN'), async 
     }
 
     const schema = req.tenantSchema!;
-    const template = await queryOne<{ id: string; title: string; body: string; footer?: string | null }>(
-      `SELECT * FROM ${tenantTable(schema, 'certificate_templates')} WHERE id = $1`,
+    await ensureCertificateTemplateTables(schema);
+    let template = await queryOne<{ id: string; title: string; body: string; footer?: string | null }>(
+      `SELECT id, title, body, footer FROM ${tenantTable(schema, 'certificate_templates')} WHERE id = $1 AND is_deleted = false`,
       [value.templateId]
     );
+    if (!template) {
+      template = await queryOne<{ id: string; title: string; body: string; footer?: string | null }>(
+        `SELECT platform_template.id, platform_template.title, platform_template.body, platform_template.footer
+         FROM public.platform_certificate_templates platform_template
+         WHERE platform_template.id = $1
+           AND NOT EXISTS (
+             SELECT 1 FROM ${tenantTable(schema, 'certificate_templates')} tenant_template
+             WHERE tenant_template.source_platform_template_id = platform_template.id AND tenant_template.is_deleted = true
+           )`,
+        [value.templateId]
+      );
+    }
 
     if (!template) {
       res.status(404).json({ error: 'Certificate template not found' });

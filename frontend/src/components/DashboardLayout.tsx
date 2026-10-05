@@ -26,7 +26,7 @@ const tenantNavItems: NavItem[] = [
   { href: 'tasks', label: 'Tasks', icon: CheckSquare, minRole: 1, requiredPermission: ['VIEW_TASKS', 'MANAGE_TASKS'] },
   { href: 'attendance', label: 'Attendance', icon: Clock, minRole: 1, requiredPermission: ['VIEW_ATTENDANCE', 'APPROVE_ATTENDANCE'] },
   { href: 'analytics', label: 'Analytics', icon: BarChart3, minRole: 3 },
-  { href: 'certificates', label: 'Certificates', icon: Award, minRole: 1 },
+  { href: 'certificates', label: 'Certificates', icon: Award, minRole: 1, requiredPermission: 'MANAGE_CERTIFICATE_TEMPLATES' },
   { href: 'employees', label: 'Employees', icon: Users, minRole: 3, requiredPermission: ['VIEW_EMPLOYEES', 'MANAGE_USERS'] },
   { href: 'departments-teams', label: 'Departments & Teams', icon: Building2, minRole: 1, requiredPermission: ['MANAGE_DEPARTMENTS', 'MANAGE_TEAMS'] },
   { href: 'administration', label: 'Administration', icon: ShieldCheck, minRole: 4, requiredPermission: ['MANAGE_USERS', 'MANAGE_ACCOUNT_STATUS'] },
@@ -41,6 +41,7 @@ const tenantNavItems: NavItem[] = [
 const platformNavItems: NavItem[] = [
   { href: 'super-admin', label: 'Dashboard', icon: LayoutDashboard },
   { href: 'super-admin/companies', label: 'Companies', icon: Building2 },
+  { href: 'certificates', label: 'Certificate Templates', icon: Award },
   { href: 'super-admin/email-templates', label: 'Email Templates', icon: Mail, section: 'Administration' },
   { href: 'super-admin/roles', label: 'Roles', icon: ShieldCheck, section: 'Administration' },
   { href: 'super-admin/departments-teams', label: 'Departments & Teams', icon: Network, section: 'Administration' },

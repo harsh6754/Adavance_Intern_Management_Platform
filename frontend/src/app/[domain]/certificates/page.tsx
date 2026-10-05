@@ -21,6 +21,11 @@ interface Template {
   title: string;
   body: string;
   footer?: string;
+  scope: 'PLATFORM' | 'COMPANY' | 'PLATFORM_OVERRIDE';
+  source_platform_template_id?: string | null;
+  company_domain?: string | null;
+  company_name?: string | null;
+  is_deleted?: boolean;
 }
 
 interface InternOption {
@@ -29,6 +34,22 @@ interface InternOption {
   first_name: string;
   last_name: string;
   user_id: string;
+}
+
+function normalizeInternOptions(payload: unknown): InternOption[] {
+  if (Array.isArray(payload)) return payload as InternOption[];
+  if (payload && typeof payload === 'object') {
+    const response = payload as { interns?: unknown; data?: unknown; items?: unknown };
+    if (Array.isArray(response.interns)) return response.interns as InternOption[];
+    if (Array.isArray(response.items)) return response.items as InternOption[];
+    if (Array.isArray(response.data)) return response.data as InternOption[];
+    if (response.data && typeof response.data === 'object') {
+      const nested = response.data as { interns?: unknown; items?: unknown };
+      if (Array.isArray(nested.interns)) return nested.interns as InternOption[];
+      if (Array.isArray(nested.items)) return nested.items as InternOption[];
+    }
+  }
+  return [];
 }
 
 export default function CertificatesPage({ params }: { params: { domain: string } }) {
@@ -42,14 +63,24 @@ export default function CertificatesPage({ params }: { params: { domain: string 
   const [templateBody, setTemplateBody] = useState('Congratulations {{name}}!\n\nThis certificate confirms your successful completion of the internship.');
   const [templateFooter, setTemplateFooter] = useState('Signed by the company');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [templateScope, setTemplateScope] = useState<'PLATFORM' | 'COMPANY'>('COMPANY');
+  const [editingTemplate, setEditingTemplate] = useState<Template | null>(null);
   const [selectedInternIds, setSelectedInternIds] = useState<string[]>([]);
   const [issueToAll, setIssueToAll] = useState(false);
   const [isSavingTemplate, setIsSavingTemplate] = useState(false);
   const [isIssuing, setIsIssuing] = useState(false);
   const [formMessage, setFormMessage] = useState('');
+  const [templateError, setTemplateError] = useState('');
   const normalizedRole = (user?.role || '').toUpperCase();
-  const isSuperAdmin = normalizedRole === 'SUPER_ADMIN';
   const isIntern = normalizedRole === 'INTERN';
+  const isPlatformAdmin = normalizedRole === 'PLATFORM_ADMIN';
+  const canManageTemplates = isPlatformAdmin
+    || ['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(normalizedRole)
+    || Boolean(user?.permissions?.includes('MANAGE_CERTIFICATE_TEMPLATES'));
+  const canIssueCertificates = isPlatformAdmin
+    || ['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'].includes(normalizedRole)
+    || Boolean(user?.permissions?.includes('ISSUE_CERTIFICATES'));
+  const templatesForIssuing = templates.filter((template) => template.scope === 'PLATFORM' || template.company_domain === params.domain);
 
   const escapeSvg = (value: string) =>
     value
@@ -137,38 +168,84 @@ export default function CertificatesPage({ params }: { params: { domain: string 
     image.src = url;
   };
 
-  const loadData = () => {
-    apiClient.get<Certificate[]>(`/${params.domain}/certificates`).then(setCerts).catch(() => {});
-    apiClient.get<Template[]>(`/${params.domain}/certificates/templates`).then(setTemplates).catch(() => {});
-    apiClient.get<InternOption[]>(`/${params.domain}/interns`).then(setInterns).catch(() => {});
+  const loadData = async () => {
+    setTemplateError('');
+    const [certificateResult, templateResult, internResult] = await Promise.allSettled([
+      apiClient.get<Certificate[]>(`/${params.domain}/certificates`),
+      apiClient.get<Template[]>(`/${params.domain}/certificates/templates`),
+      apiClient.get<unknown>(`/${params.domain}/interns`),
+    ]);
+    if (certificateResult.status === 'fulfilled') setCerts(certificateResult.value);
+    if (templateResult.status === 'fulfilled') setTemplates(templateResult.value);
+    else setTemplateError(templateResult.reason instanceof Error ? templateResult.reason.message : 'Certificate templates could not be loaded.');
+    if (internResult.status === 'fulfilled') setInterns(normalizeInternOptions(internResult.value));
   };
 
   useEffect(() => {
     loadData();
   }, []);
 
-  const handleCreateTemplate = async (event: FormEvent) => {
+  const resetTemplateForm = () => {
+    setEditingTemplate(null);
+    setTemplateName('');
+    setTemplateTitle('');
+    setTemplateBody('Congratulations {{name}}!\n\nThis certificate confirms your successful completion of the internship.');
+    setTemplateFooter('Signed by the company');
+    setTemplateScope('COMPANY');
+  };
+
+  const handleSaveTemplate = async (event: FormEvent) => {
     event.preventDefault();
     setIsSavingTemplate(true);
     setFormMessage('');
 
     try {
-      await apiClient.post(`/${params.domain}/certificates/templates`, {
+      const payload = {
         name: templateName.trim(),
         title: templateTitle.trim(),
         body: templateBody.trim(),
         footer: templateFooter.trim(),
-      });
-      setFormMessage('Template created successfully.');
-      setTemplateName('');
-      setTemplateTitle('');
-      setTemplateBody('Congratulations {{name}}!\n\nThis certificate confirms your successful completion of the internship.');
-      setTemplateFooter('Signed by the company');
-      loadData();
+        scope: editingTemplate?.scope === 'PLATFORM_OVERRIDE' ? 'PLATFORM_OVERRIDE' : templateScope,
+        ...(editingTemplate?.company_domain ? { companyDomain: editingTemplate.company_domain } : {}),
+      };
+      if (editingTemplate) {
+        await apiClient.patch(`/${params.domain}/certificates/templates/${editingTemplate.id}`, payload);
+        setFormMessage('Certificate template updated.');
+      } else {
+        await apiClient.post(`/${params.domain}/certificates/templates`, payload);
+        setFormMessage(templateScope === 'PLATFORM' ? 'Shared platform default created.' : 'Company certificate template created.');
+      }
+      resetTemplateForm();
+      await loadData();
     } catch (error) {
-      setFormMessage(error instanceof Error ? error.message : 'Unable to create template.');
+      setFormMessage(error instanceof Error ? error.message : 'Unable to save template.');
     } finally {
       setIsSavingTemplate(false);
+    }
+  };
+
+  const startEditingTemplate = (template: Template) => {
+    setEditingTemplate(template);
+    setTemplateName(template.name);
+    setTemplateTitle(template.title);
+    setTemplateBody(template.body);
+    setTemplateFooter(template.footer || '');
+    setTemplateScope(template.scope === 'PLATFORM' ? 'PLATFORM' : 'COMPANY');
+    setFormMessage('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const deleteTemplate = async (template: Template) => {
+    const scope = template.scope === 'PLATFORM' ? 'PLATFORM' : template.scope === 'PLATFORM_OVERRIDE' ? 'PLATFORM_OVERRIDE' : 'COMPANY';
+    if (!window.confirm(`Delete "${template.name}"${scope === 'PLATFORM' ? ' from the shared platform defaults' : ` for ${template.company_name || company?.name || 'this company'}`}?`)) return;
+    try {
+      const companyDomain = template.company_domain ? `&companyDomain=${encodeURIComponent(template.company_domain)}` : '';
+      await apiClient.delete(`/${params.domain}/certificates/templates/${template.id}?scope=${scope}${companyDomain}`);
+      if (editingTemplate?.id === template.id) resetTemplateForm();
+      setFormMessage(scope === 'PLATFORM' ? 'Shared default deleted.' : 'Company template deleted.');
+      await loadData();
+    } catch (error) {
+      setFormMessage(error instanceof Error ? error.message : 'Unable to delete template.');
     }
   };
 
@@ -204,40 +281,71 @@ export default function CertificatesPage({ params }: { params: { domain: string 
   return (
     <DashboardLayout domain={params.domain}>
       <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        <div><p className="text-sm font-semibold uppercase tracking-[0.18em] text-amber-600">Recognition center</p><h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Certificates</h2><p className="mt-2 text-sm text-slate-500">Create polished completion certificates and deliver recognition at scale.</p></div>
-        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800"><Award className="h-5 w-5" />{certs.length} issued</div>
+        <div><p className="text-sm font-semibold uppercase tracking-[0.18em] text-amber-700">{isIntern ? 'Your achievements' : 'Recognition center'}</p><h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">{isIntern ? 'My certificates' : 'Certificates'}</h2><p className="mt-2 text-sm text-slate-500">{isIntern ? 'Your internship milestones and achievements, ready to download and share.' : 'Create polished completion certificates and deliver recognition at scale.'}</p></div>
+        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900"><Award className="h-5 w-5" />{certs.length} {isIntern ? 'earned' : 'issued'}</div>
       </div>
 
-      {isSuperAdmin && (
-        <div className="grid gap-6 lg:grid-cols-2 mb-8">
-          <form onSubmit={handleCreateTemplate} className="card space-y-4 border-t-4 border-t-violet-500">
+      {templateError && <div role="alert" className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{templateError}</div>}
+
+      {canManageTemplates && (
+        <section className="mb-8 grid gap-6 xl:grid-cols-[0.9fr_1.1fr]">
+          <form onSubmit={handleSaveTemplate} className="card space-y-4 border-t-4 border-t-violet-500">
             <div>
-              <div className="flex items-center gap-3"><div className="rounded-xl bg-violet-50 p-2.5 text-violet-600"><FilePlus2 className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create certificate template</h3><p className="mt-1 text-sm text-slate-500">Use {'{name}'} or {'{intern_id}'} to auto-fill intern details.</p></div></div>
+              <div className="flex items-center gap-3"><div className="rounded-xl bg-violet-50 p-2.5 text-violet-700"><FilePlus2 className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">{editingTemplate ? 'Edit certificate template' : 'Create certificate template'}</h3><p className="mt-1 text-sm text-slate-500">Use {'{{name}}'}, {'{{intern_id}}'}, and {'{{company_name}}'} to personalize certificates.</p></div></div>
             </div>
 
-            {formMessage && <p className="text-sm text-green-700">{formMessage}</p>}
-
-            <div>
-              <label className="block text-sm font-medium mb-1">Template Name</label>
-              <input value={templateName} onChange={(e) => setTemplateName(e.target.value)} className="w-full border rounded px-3 py-2" placeholder="e.g. Internship Completion" required />
+            {formMessage && <p role="status" className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{formMessage}</p>}
+            {isPlatformAdmin && (
+              <label className="block text-sm font-medium text-slate-700">Template availability
+                <select value={templateScope} onChange={(event) => setTemplateScope(event.target.value as 'PLATFORM' | 'COMPANY')} disabled={Boolean(editingTemplate)} className="input-field mt-1">
+                  <option value="COMPANY">Selected company only ({company?.name || params.domain})</option>
+                  <option value="PLATFORM">Shared platform default (all companies)</option>
+                </select>
+                <span className="mt-1 block text-xs font-normal text-slate-500">Company edits to a shared default create a private company override.</span>
+              </label>
+            )}
+            <label className="block text-sm font-medium text-slate-700">Template name
+              <input value={templateName} onChange={(event) => setTemplateName(event.target.value)} className="input-field mt-1" placeholder="Internship completion" required minLength={2} maxLength={255} />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">Certificate title
+              <input value={templateTitle} onChange={(event) => setTemplateTitle(event.target.value)} className="input-field mt-1" placeholder="Certificate of Completion" required minLength={2} maxLength={255} />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">Certificate message
+              <textarea value={templateBody} onChange={(event) => setTemplateBody(event.target.value)} className="input-field mt-1" rows={5} required maxLength={10000} />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">Footer
+              <input value={templateFooter} onChange={(event) => setTemplateFooter(event.target.value)} className="input-field mt-1" placeholder="Signed by the company" />
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" disabled={isSavingTemplate} className="btn-primary"><Sparkles className="mr-2 h-4 w-4" />{isSavingTemplate ? 'Saving…' : editingTemplate ? 'Save changes' : 'Create template'}</button>
+              {editingTemplate && <button type="button" onClick={resetTemplateForm} className="btn-secondary">Cancel edit</button>}
             </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">Certificate Title</label>
-              <input value={templateTitle} onChange={(e) => setTemplateTitle(e.target.value)} className="w-full border rounded px-3 py-2" placeholder="Certificate of Completion" required />
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">Template Body</label>
-              <textarea value={templateBody} onChange={(e) => setTemplateBody(e.target.value)} className="w-full border rounded px-3 py-2" rows={6} required />
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">Footer</label>
-              <input value={templateFooter} onChange={(e) => setTemplateFooter(e.target.value)} className="w-full border rounded px-3 py-2" placeholder="Signed by the company" />
-            </div>
-            <button type="submit" disabled={isSavingTemplate} className="btn-primary px-4 py-2"><Sparkles className="mr-2 h-4 w-4" />
-              {isSavingTemplate ? 'Saving...' : 'Save Template'}
-            </button>
           </form>
 
+          <div className="card overflow-hidden p-0">
+            <div className="border-b border-slate-100 px-5 py-4 sm:px-6"><h3 className="font-semibold text-slate-900">{isPlatformAdmin ? 'Platform and company templates' : 'Available templates'}</h3><p className="mt-1 text-sm text-slate-500">{isPlatformAdmin ? 'Manage shared defaults and company-specific templates from one place.' : 'Shared defaults are available to your company; edits stay company-specific.'}</p></div>
+            <div className="divide-y divide-slate-100">
+              {templates.map((template) => (
+                <div key={`${template.company_domain || 'platform'}-${template.id}`} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{template.name}</p><span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${template.scope === 'PLATFORM' ? 'bg-violet-50 text-violet-800' : template.scope === 'PLATFORM_OVERRIDE' ? 'bg-blue-50 text-blue-800' : 'bg-slate-100 text-slate-700'}`}>{template.scope === 'PLATFORM' ? 'Platform default' : template.scope === 'PLATFORM_OVERRIDE' ? 'Company override' : 'Company template'}</span></div>
+                    <p className="mt-1 truncate text-sm text-slate-600">{template.title}</p>
+                    {isPlatformAdmin && template.company_name && <p className="mt-1 text-xs text-slate-500">{template.company_name} · {template.company_domain}</p>}
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    <button type="button" onClick={() => startEditingTemplate(template)} className="btn-secondary px-3 py-2 text-sm">Edit</button>
+                    <button type="button" onClick={() => void deleteTemplate(template)} className="rounded-xl border border-rose-200 bg-white px-3 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-50">Delete</button>
+                  </div>
+                </div>
+              ))}
+              {templates.length === 0 && <p className="px-6 py-10 text-center text-sm text-slate-500">No templates yet. Create a template to get started.</p>}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {canIssueCertificates && (
+        <div className="grid gap-6 lg:grid-cols-2 mb-8">
           <form onSubmit={handleIssueCertificates} className="card space-y-4 border-t-4 border-t-amber-500">
             <div>
               <div className="flex items-center gap-3"><div className="rounded-xl bg-amber-50 p-2.5 text-amber-600"><Send className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Issue certificates</h3><p className="mt-1 text-sm text-slate-500">Send certificates to one intern or all interns in bulk.</p></div></div>
@@ -247,7 +355,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
               <label className="block text-sm font-medium mb-1">Template</label>
               <select value={selectedTemplateId} onChange={(e) => setSelectedTemplateId(e.target.value)} className="w-full border rounded px-3 py-2" required>
                 <option value="">Choose a template</option>
-                {templates.map((template) => (
+                {templatesForIssuing.map((template) => (
                   <option key={template.id} value={template.id}>{template.name}</option>
                 ))}
               </select>
@@ -278,23 +386,24 @@ export default function CertificatesPage({ params }: { params: { domain: string 
       <div className="mb-4 flex items-end justify-between"><div><h3 className="text-xl font-bold text-slate-900">Issued certificates</h3><p className="mt-1 text-sm text-slate-500">A record of recognition shared with your interns.</p></div><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{certs.length} records</span></div>
       <div className="grid gap-5 md:grid-cols-2">
         {certs.map((c) => (
-          <div key={c.id} className="card border-t-4 border-t-amber-400">
+          <div key={c.id} className={`card ${isIntern ? 'border-amber-200 bg-gradient-to-br from-white via-white to-amber-50/60' : 'border-t-4 border-t-amber-400'}`}>
             {isIntern ? (
-              <div className="p-6 bg-white rounded-3xl border border-slate-200 shadow-sm">
-                <div className="text-center mb-8">
-                  <p className="text-xs uppercase tracking-[0.35em] text-slate-500">{company?.name || params.domain}</p>
-                  <h3 className="text-3xl font-bold text-slate-900 mt-4">{c.title}</h3>
-                  <p className="text-sm text-slate-500 mt-2">Issued to</p>
-                  <p className="text-2xl font-semibold text-slate-900 mt-2">{c.intern_name}</p>
+              <div>
+                <div className="mb-6 flex items-start justify-between gap-4">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700"><Award className="h-6 w-6" /></div>
+                  <span className={`rounded-full px-3 py-1 text-xs font-semibold ${c.status === 'ISSUED' ? 'bg-emerald-50 text-emerald-800' : 'bg-blue-50 text-blue-800'}`}>{c.status.replace(/_/g, ' ')}</span>
                 </div>
-                <div className="border-t border-slate-200 pt-6 text-slate-700 whitespace-pre-line">{c.description}</div>
-                <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">{company?.name || params.domain}</p>
+                <h3 className="mt-2 text-2xl font-bold tracking-tight text-slate-950">{c.title}</h3>
+                <p className="mt-2 text-sm font-medium text-slate-700">{c.intern_name || `${user?.firstName || ''} ${user?.lastName || ''}`.trim()}</p>
+                <div className="mt-5 whitespace-pre-line border-t border-amber-100 pt-5 text-sm leading-6 text-slate-600">{c.description}</div>
+                <div className="mt-6 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    {c.issued_at && <p className="text-xs uppercase tracking-[0.24em] text-slate-500">Issued on {new Date(c.issued_at).toLocaleDateString()}</p>}
-                    <p className="text-xs text-slate-500">Status: {c.status}</p>
+                    {c.issued_at && <p className="text-sm font-medium text-slate-700">Issued {new Date(c.issued_at).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })}</p>}
+                    <p className="mt-1 text-xs text-slate-500">A record of your internship achievement</p>
                   </div>
-                  <button type="button" onClick={() => downloadCertificate(c)} className="btn-primary px-4 py-2"><Download className="mr-2 h-4 w-4" />
-                    Download Certificate
+                  <button type="button" onClick={() => downloadCertificate(c)} className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"><Download className="h-4 w-4" />
+                    Download
                   </button>
                 </div>
               </div>
@@ -313,7 +422,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
             )}
           </div>
         ))}
-        {certs.length === 0 && <div className="card col-span-2 text-gray-500 text-center py-8">No certificates yet</div>}
+        {certs.length === 0 && <div className="card col-span-2 py-12 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-700"><Award className="h-7 w-7" /></div><h3 className="mt-4 font-semibold text-slate-900">{isIntern ? 'Your next milestone is ahead' : 'No certificates issued yet'}</h3><p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">{isIntern ? 'Certificates awarded during your internship will be saved here. Keep making progress on your tasks and learning goals.' : 'Issued certificates will appear here once recognition has been shared.'}</p></div>}
       </div>
     </DashboardLayout>
   );
