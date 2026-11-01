@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import Joi from 'joi';
 import { query, queryOne, tenantTable } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
-import { requireMinRole, requireSameTenant } from '../middleware/rbac';
+import { requireMinRoleOrPermission, requireSameTenant } from '../middleware/rbac';
 import { createNotification } from '../services/audit';
 import { JwtPayload } from '../types';
 import { getVisibleInternUserIds } from '../utils/hierarchy';
@@ -374,7 +374,10 @@ router.get('/:domain/tasks', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/:domain/tasks', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+router.post(
+  '/:domain/tasks',
+  requireMinRoleOrPermission('TEAM_LEAD', 'CREATE_TASK', 'ASSIGN_TASK', 'MANAGE_TASKS'),
+  async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     await ensureTaskAssignmentSchema(schema);
@@ -575,7 +578,10 @@ router.get('/:domain/tasks/:id/attachments', async (req: Request, res: Response)
   }
 });
 
-router.post('/:domain/tasks/:id/attachments', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+router.post(
+  '/:domain/tasks/:id/attachments',
+  requireMinRoleOrPermission('TEAM_LEAD', 'UPDATE_TASK', 'CREATE_TASK', 'MANAGE_TASKS'),
+  async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);
@@ -606,7 +612,10 @@ router.post('/:domain/tasks/:id/attachments', requireMinRole('TEAM_LEAD'), async
   }
 });
 
-router.delete('/:domain/tasks/:id/attachments/:attachmentId', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+router.delete(
+  '/:domain/tasks/:id/attachments/:attachmentId',
+  requireMinRoleOrPermission('TEAM_LEAD', 'UPDATE_TASK', 'DELETE_TASK', 'MANAGE_TASKS'),
+  async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     const attachment = await queryOne<{ id: string }>(
@@ -719,7 +728,10 @@ router.patch('/:domain/tasks/:id/submit', async (req: Request, res: Response) =>
   }
 });
 
-router.patch('/:domain/tasks/:id/assignees/:userId/review', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+router.patch(
+  '/:domain/tasks/:id/assignees/:userId/review',
+  requireMinRoleOrPermission('TEAM_LEAD', 'UPDATE_TASK', 'MANAGE_TASKS'),
+  async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     await ensureTaskAssignmentSchema(schema);
@@ -774,7 +786,10 @@ router.patch('/:domain/tasks/:id/assignees/:userId/review', requireMinRole('TEAM
   }
 });
 
-router.patch('/:domain/tasks/:id/status', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+router.patch(
+  '/:domain/tasks/:id/status',
+  requireMinRoleOrPermission('TEAM_LEAD', 'UPDATE_TASK', 'MANAGE_TASKS'),
+  async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     const hasAccess = await ensureTaskAccess(schema, req.params.id, req.user! as JwtPayload);

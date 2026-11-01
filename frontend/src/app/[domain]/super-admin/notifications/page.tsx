@@ -7,6 +7,7 @@ import {
 } from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { Bell, Send, Info, AlertTriangle, Zap, MessageSquare } from 'lucide-react';
+import { formatDateTime } from '@/lib/date-format';
 
 interface PlatformNotification {
   id?: string;
@@ -165,7 +166,7 @@ export default function NotificationsPage({ params }: { params: { domain: string
                     </div>
                     <p style={{ margin: 0, fontSize: '0.82rem', color: '#374151', lineHeight: 1.5 }}>{n.message}</p>
                     <p style={{ margin: '0.4rem 0 0', fontSize: '0.72rem', color: '#94a3b8' }}>
-                      {new Date(n.timestamp).toLocaleString()}
+                      {formatDateTime(n.timestamp)}
                     </p>
                     {n.id && (
                       <div style={{ marginTop: '0.55rem', display: 'flex', gap: '0.45rem' }}>

@@ -17,8 +17,8 @@ import {
   getSchemaName,
   buildPortalUrl,
 } from '../utils/tenant';
-import { authenticate } from '../middleware/auth';
-import { requireMinRole, requirePlatformAdmin } from '../middleware/rbac';
+import { authenticate, resolveTenant } from '../middleware/auth';
+import { requireMinRole, requirePlatformAdmin, requireRoleOrPermission, requireSameTenant } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
 import { deleteRedisKey, getOrSetRedisJson } from '../redis';
 import {
@@ -176,6 +176,7 @@ const defaultCompanyAdminPermissions = [
   'START_ONLINE_SESSION',
   'JOIN_ONLINE_SESSION',
   'MANAGE_ONLINE_SESSION_PARTICIPANTS',
+  'MANAGE_COMPANY_SETTINGS',
 ];
 
 const defaultCompanyDocuments = [
@@ -1704,7 +1705,9 @@ router.post(
 router.patch(
   '/:domain/branding',
   authenticate,
-  requireMinRole('SUPER_ADMIN'),
+  resolveTenant,
+  requireSameTenant,
+  requireRoleOrPermission(['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR'], 'MANAGE_COMPANY_SETTINGS'),
   async (req: Request, res: Response) => {
     try {
       const company = await queryOne(

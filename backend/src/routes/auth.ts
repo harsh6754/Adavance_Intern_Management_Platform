@@ -40,6 +40,7 @@ const defaultCompanyAdminPermissions = [
   'MANAGE_ONLINE_SESSION_PARTICIPANTS',
   'CREATE_FEEDBACK_FORM',
   'VIEW_FEEDBACK_RESPONSES',
+  'MANAGE_COMPANY_SETTINGS',
 ];
 
 router.get('/companies', async (_req: Request, res: Response) => {

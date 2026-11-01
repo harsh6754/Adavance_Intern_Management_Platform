@@ -4,7 +4,9 @@ import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { API_BASE } from '@/lib/api';
+import { hasPermission } from '@/lib/permissions';
 import { ArrowUpRight, CalendarClock, CheckCircle2, ClipboardList, Plus, Search, Users } from 'lucide-react';
+import { formatDate, formatDateTime } from '@/lib/date-format';
 
 interface Task {
   id: string;
@@ -122,7 +124,13 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
   const [taskFilter, setTaskFilter] = useState('ALL');
   const normalizedRole = user?.role?.toUpperCase() || '';
   const isIntern = normalizedRole === 'INTERN';
-  const canAssignTasks = ['TEAM_LEAD', 'MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN'].includes(normalizedRole);
+  const hasTaskManagementRole = ['TEAM_LEAD', 'MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN'].includes(normalizedRole);
+  const canCreateTasks = hasTaskManagementRole
+    || ['CREATE_TASK', 'ASSIGN_TASK', 'MANAGE_TASKS'].some((permission) => hasPermission(user, permission));
+  const canUpdateTasks = hasTaskManagementRole
+    || ['UPDATE_TASK', 'MANAGE_TASKS'].some((permission) => hasPermission(user, permission));
+  const canRemoveAttachments = hasTaskManagementRole
+    || ['UPDATE_TASK', 'DELETE_TASK', 'MANAGE_TASKS'].some((permission) => hasPermission(user, permission));
 
   const load = () => apiClient.get<Task[]>(`/${params.domain}/tasks`).then(setTasks).catch(() => {});
 
@@ -493,7 +501,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
         <div className="card flex items-center gap-4 border-l-4 border-l-violet-500 p-4"><div className="rounded-xl bg-violet-50 p-3 text-violet-600"><Users className="h-5 w-5" /></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Assignments</p><p className="text-2xl font-bold text-slate-900">{tasks.reduce((total, task) => total + (task.assignment_count || 0), 0)}</p></div></div>
         </div>
       )}
-      {canAssignTasks && (
+      {canCreateTasks && (
         <form onSubmit={handleCreateTask} className="card mb-6 space-y-5 border-t-4 border-t-cyan-500">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3"><div className="rounded-xl bg-cyan-50 p-2.5 text-cyan-600"><Plus className="h-5 w-5" /></div><div><h3 className="text-lg font-semibold text-slate-900">Create new task</h3><p className="text-sm text-slate-500">Assign work with instructions and shared resources.</p></div></div>
@@ -626,11 +634,11 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                 )}
                 {isIntern ? (
                   <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                    <span className={`rounded-full px-2.5 py-1 font-semibold ${isOverdue ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600'}`}>{isOverdue ? `Overdue · ${dueDate?.toLocaleDateString()}` : `Due ${dueDate ? dueDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'date not set'}`}</span>
+                    <span className={`rounded-full px-2.5 py-1 font-semibold ${isOverdue ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600'}`}>{isOverdue ? `Overdue · ${formatDate(dueDate)}` : `Due ${formatDate(dueDate, 'date not set')}`}</span>
                     <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-600">{task.priority || 'MEDIUM'} priority</span>
                     {!!task.attachment_count && <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-600">{task.attachment_count} resource{task.attachment_count === 1 ? '' : 's'}</span>}
                   </div>
-                ) : <p className="text-xs text-gray-500 mt-2">Priority: {task.priority || 'MEDIUM'} • Start: {task.start_date ? new Date(task.start_date).toLocaleDateString() : '—'} • Due: {task.due_date ? new Date(task.due_date).toLocaleDateString() : '—'} • Attachments: {task.attachment_count || 0}</p>}
+                ) : <p className="text-xs text-gray-500 mt-2">Priority: {task.priority || 'MEDIUM'} • Start: {formatDate(task.start_date)} • Due: {formatDate(task.due_date)} • Attachments: {task.attachment_count || 0}</p>}
               </div>
               <div className="flex items-center gap-3">
                 <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${statusColor[currentStatus] || 'bg-gray-100'}`}>
@@ -656,7 +664,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <h4 className="font-medium">Task resources</h4>
-                    {canAssignTasks && (
+                    {(canCreateTasks || canUpdateTasks) && (
                       <label className="text-sm text-blue-600 cursor-pointer">
                         Add attachments
                         <input type="file" multiple className="hidden" onChange={(event) => addMoreAttachments(task.id, event)} accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.mp4,.mov,.avi,.webm,.mkv,.mpeg,.mpg" />
@@ -687,7 +695,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                               <button type="button" onClick={() => downloadAttachment(task.id, attachment)} className="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700">
                                 Download
                               </button>
-                              {canAssignTasks && (
+                              {canRemoveAttachments && (
                                 <button type="button" onClick={() => removeExistingAttachment(task.id, attachment.id)} className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-600">
                                   Remove
                                 </button>
@@ -712,7 +720,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                             <th className="py-2 pr-4">Submitted</th>
                             <th className="py-2 pr-4">Completion</th>
                             <th className="py-2 pr-4">Review</th>
-                            {canAssignTasks && <th className="py-2">Action</th>}
+                            {canUpdateTasks && <th className="py-2">Action</th>}
                           </tr>
                         </thead>
                         <tbody>
@@ -728,7 +736,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                                 </span>
                               </td>
                               <td className="py-3 pr-4 text-gray-600">
-                                {assignment.submitted_at ? new Date(assignment.submitted_at).toLocaleString() : '—'}
+                                {formatDateTime(assignment.submitted_at)}
                               </td>
                               <td className="py-3 pr-4 text-gray-600">
                                 {assignment.completion_status ? formatAssignmentStatus(assignment.completion_status) : 'Not completed'}
@@ -736,7 +744,7 @@ export default function TasksPage({ params }: { params: { domain: string } }) {
                               <td className="py-3 pr-4 text-gray-600">
                                 {assignment.review_status ? formatAssignmentStatus(assignment.review_status) : 'Pending'}
                               </td>
-                              {canAssignTasks && (
+                              {canUpdateTasks && (
                                 <td className="py-3">
                                   {assignment.user_id !== user?.id && (
                                     <div className="flex flex-wrap gap-2">

@@ -12,6 +12,9 @@ const PERMISSION_GROUPS = [
   { title: 'Task Management', items: [{ label: 'View tasks', value: 'VIEW_TASKS' }, { label: 'Create tasks', value: 'CREATE_TASK' }, { label: 'Assign tasks', value: 'ASSIGN_TASK' }, { label: 'Update tasks', value: 'UPDATE_TASK' }, { label: 'Delete tasks', value: 'DELETE_TASK' }] },
   { title: 'Leave Management', items: [{ label: 'Apply leave', value: 'APPLY_LEAVE' }, { label: 'View leave', value: 'VIEW_LEAVE' }, { label: 'Approve leave', value: 'APPROVE_LEAVE' }] },
   { title: 'Attendance', items: [{ label: 'View attendance', value: 'VIEW_ATTENDANCE' }, { label: 'Manage attendance', value: 'MANAGE_ATTENDANCE' }] },
+  { title: 'Certificate Management', items: [{ label: 'Manage certificate templates', value: 'MANAGE_CERTIFICATE_TEMPLATES' }, { label: 'Issue certificates', value: 'ISSUE_CERTIFICATES' }] },
+  { title: 'Online Sessions', items: [{ label: 'View sessions', value: 'VIEW_ONLINE_SESSION' }, { label: 'Create sessions', value: 'CREATE_ONLINE_SESSION' }, { label: 'Schedule sessions', value: 'SCHEDULE_ONLINE_SESSION' }, { label: 'Edit sessions', value: 'EDIT_ONLINE_SESSION' }, { label: 'Start or join sessions', value: 'START_ONLINE_SESSION' }, { label: 'Manage participants', value: 'MANAGE_ONLINE_SESSION_PARTICIPANTS' }] },
+  { title: 'Company Settings', items: [{ label: 'Manage company settings', value: 'MANAGE_COMPANY_SETTINGS' }] },
 ] as const;
 
 export default function ProfilePage({ params }: { params: { domain: string } }) {

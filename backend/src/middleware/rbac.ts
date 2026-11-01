@@ -46,6 +46,46 @@ export function requireMinRole(minRole: UserRole) {
   };
 }
 
+export function requireMinRoleOrPermission(minRole: UserRole, ...permissions: string[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const role = normalizeRole(req.user.role);
+    const hasRequiredRole = Boolean(role && ROLE_HIERARCHY[role] >= ROLE_HIERARCHY[minRole]);
+    const hasRequiredPermission = Array.isArray(req.user.permissions)
+      && permissions.some((permission) => req.user!.permissions!.includes(permission));
+    if (!hasRequiredRole && !hasRequiredPermission) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+
+    next();
+  };
+}
+
+export function requireRoleOrPermission(allowedRoles: string[], ...permissions: string[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
+    const userRole = req.user.role.toUpperCase();
+    const hasAllowedRole = allowedRoles.some((role) => role.toUpperCase() === userRole);
+    const hasRequiredPermission = Array.isArray(req.user.permissions)
+      && permissions.some((permission) => req.user!.permissions!.includes(permission));
+    if (!hasAllowedRole && !hasRequiredPermission) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+
+    next();
+  };
+}
+
 export function requirePlatformAdmin(req: Request, res: Response, next: NextFunction): void {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required' });

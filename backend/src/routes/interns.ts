@@ -4,7 +4,7 @@ import { query, queryOne, withTransaction, tenantTable, ensureTenantLeaveTables 
 import { hashPassword, generateTempPassword } from '../utils/password';
 import { buildInternId, buildPortalUrl } from '../utils/tenant';
 import { authenticate, resolveTenant } from '../middleware/auth';
-import { requireMinRole, requireSameTenant } from '../middleware/rbac';
+import { requireMinRoleOrPermission, requireSameTenant } from '../middleware/rbac';
 import { requirePolicy } from '../middleware/abac';
 import { logAudit, createNotification } from '../services/audit';
 import { ensureReportingHierarchy, roleLevel, saveReportingLine, getInternReportingAssignment, getVisibleInternUserIds } from '../utils/hierarchy';
@@ -34,7 +34,10 @@ const internSchema = Joi.object({
 
 router.use('/:domain/interns', authenticate, resolveTenant, requireSameTenant);
 
-router.get('/:domain/interns', requireMinRole('TEAM_LEAD'), async (req: Request, res: Response) => {
+router.get(
+  '/:domain/interns',
+  requireMinRoleOrPermission('TEAM_LEAD', 'VIEW_INTERNS', 'MANAGE_INTERNS'),
+  async (req: Request, res: Response) => {
   try {
     const schema = req.tenantSchema!;
     const visibleInternIds = req.user!.role === 'INTERN'
@@ -56,7 +59,8 @@ router.get('/:domain/interns', requireMinRole('TEAM_LEAD'), async (req: Request,
     console.error(err);
     res.status(500).json({ error: 'Failed to fetch interns' });
   }
-});
+  }
+);
 
 router.get('/:domain/interns/me', async (req: Request, res: Response) => {
   try {

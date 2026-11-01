@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { ensureTenantSessionTables, ensureTenantUserPermissions, queryOne } from '../db';
+import { ensureTenantSessionTables, ensureTenantUserPermissions, queryOne, tenantTable } from '../db';
 import { JwtPayload, Company } from '../types';
 
 export function authenticate(
@@ -53,6 +53,19 @@ export async function resolveTenant(
   await ensureTenantSessionTables(company.schema_name);
   req.company = company;
   req.tenantSchema = company.schema_name;
+  if (req.user) {
+    const currentUser = await queryOne<{ role: string; permissions: string[] | null }>(
+      `SELECT role, permissions FROM ${tenantTable(company.schema_name, 'users')} WHERE id = $1`,
+      [req.user.userId]
+    );
+    if (currentUser) {
+      req.user = {
+        ...req.user,
+        role: currentUser.role as JwtPayload['role'],
+        permissions: Array.isArray(currentUser.permissions) ? currentUser.permissions : [],
+      };
+    }
+  }
   next();
 }
 

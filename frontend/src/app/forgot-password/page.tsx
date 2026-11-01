@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { formatCurrentYear } from '@/lib/date-format';
 import { api } from '@/lib/api';
 import {
   ArrowLeft,
@@ -157,7 +158,7 @@ export default function ForgotPasswordPage() {
         )}
 
         <div className="fp-footer">
-          <span>© 2026 NEXORA. All rights reserved.</span>
+          <span>© {formatCurrentYear()} NEXORA. All rights reserved.</span>
         </div>
       </div>
     </div>

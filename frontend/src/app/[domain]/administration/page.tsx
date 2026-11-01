@@ -7,47 +7,105 @@ import { hasMinRole, hasPermission } from '@/lib/permissions';
 import { confirmAction, showMessage } from '@/lib/swal';
 
 const PERMISSION_GROUPS = {
+  dashboard: {
+    title: 'Dashboard',
+    items: [{ label: 'View dashboard', value: 'VIEW_DASHBOARD' }],
+  },
   employeeManagement: {
     title: 'Employee Management',
     items: [
-      { label: 'View Employee', value: 'MANAGE_USERS' },
-      { label: 'Create Employee', value: 'MANAGE_USERS' },
-      { label: 'Edit Employee', value: 'MANAGE_USERS' },
-      { label: 'Delete Employee', value: 'MANAGE_USERS' },
+      { label: 'View employees', value: 'VIEW_EMPLOYEES' },
+      { label: 'Create employee', value: 'CREATE_EMPLOYEE' },
+      { label: 'Edit employee', value: 'EDIT_EMPLOYEE' },
+      { label: 'Delete employee', value: 'DELETE_EMPLOYEE' },
+      { label: 'Manage employees (legacy)', value: 'MANAGE_USERS' },
+      { label: 'Manage account status', value: 'MANAGE_ACCOUNT_STATUS' },
     ],
   },
   internManagement: {
     title: 'Intern Management',
     items: [
-      { label: 'View Intern', value: 'MANAGE_INTERNS' },
-      { label: 'Create Intern', value: 'MANAGE_INTERNS' },
-      { label: 'Edit Intern', value: 'MANAGE_INTERNS' },
-      { label: 'Delete Intern', value: 'MANAGE_INTERNS' },
+      { label: 'View interns', value: 'VIEW_INTERNS' },
+      { label: 'Create intern', value: 'CREATE_INTERN' },
+      { label: 'Edit intern', value: 'EDIT_INTERN' },
+      { label: 'Delete intern', value: 'DELETE_INTERN' },
+      { label: 'Manage interns (legacy)', value: 'MANAGE_INTERNS' },
+      { label: 'View intern attendance', value: 'VIEW_INTERN_ATTENDANCE' },
+      { label: 'View intern timeline', value: 'VIEW_INTERN_TIMELINE' },
     ],
   },
   taskManagement: {
     title: 'Task Management',
     items: [
-      { label: 'Create Task', value: 'MANAGE_TASKS' },
-      { label: 'Assign Task', value: 'MANAGE_TASKS' },
-      { label: 'Update Task', value: 'MANAGE_TASKS' },
-      { label: 'View Reports', value: 'VIEW_REPORTS' },
+      { label: 'View tasks', value: 'VIEW_TASKS' },
+      { label: 'Create tasks', value: 'CREATE_TASK' },
+      { label: 'Assign tasks', value: 'ASSIGN_TASK' },
+      { label: 'Update tasks', value: 'UPDATE_TASK' },
+      { label: 'Delete tasks', value: 'DELETE_TASK' },
+      { label: 'Manage tasks (legacy)', value: 'MANAGE_TASKS' },
     ],
   },
   leaveManagement: {
     title: 'Leave Management',
     items: [
-      { label: 'Apply Leave', value: 'VIEW_INTERN_LEAVE' },
-      { label: 'Approve Leave', value: 'APPROVE_INTERN_LEAVE' },
-      { label: 'Manage Leave Policy', value: 'MANAGE_LEAVE_SETTINGS' },
+      { label: 'Apply for leave', value: 'APPLY_LEAVE' },
+      { label: 'View leave', value: 'VIEW_LEAVE' },
+      { label: 'View intern leave', value: 'VIEW_INTERN_LEAVE' },
+      { label: 'Approve leave', value: 'APPROVE_LEAVE' },
+      { label: 'Approve intern leave', value: 'APPROVE_INTERN_LEAVE' },
+      { label: 'Reject intern leave', value: 'REJECT_INTERN_LEAVE' },
+      { label: 'Manage leave settings', value: 'MANAGE_LEAVE_SETTINGS' },
     ],
   },
   attendanceManagement: {
     title: 'Attendance Management',
     items: [
-      { label: 'View Attendance', value: 'APPROVE_ATTENDANCE' },
-      { label: 'Manage Attendance', value: 'APPROVE_ATTENDANCE' },
-      { label: 'View Reports', value: 'VIEW_REPORTS' },
+      { label: 'View attendance', value: 'VIEW_ATTENDANCE' },
+      { label: 'Manage attendance', value: 'MANAGE_ATTENDANCE' },
+      { label: 'Approve attendance (legacy)', value: 'APPROVE_ATTENDANCE' },
+    ],
+  },
+  organization: {
+    title: 'People & Organization',
+    items: [
+      { label: 'Manage departments', value: 'MANAGE_DEPARTMENTS' },
+      { label: 'Manage teams', value: 'MANAGE_TEAMS' },
+    ],
+  },
+  companySettings: {
+    title: 'Company Settings',
+    items: [{ label: 'Manage company branding and settings', value: 'MANAGE_COMPANY_SETTINGS' }],
+  },
+  certificateManagement: {
+    title: 'Certificate Management',
+    items: [
+      { label: 'Manage certificate templates', value: 'MANAGE_CERTIFICATE_TEMPLATES' },
+      { label: 'Issue certificates', value: 'ISSUE_CERTIFICATES' },
+    ],
+  },
+  reports: {
+    title: 'Reports',
+    items: [{ label: 'View reports', value: 'VIEW_REPORTS' }],
+  },
+  onlineSessions: {
+    title: 'Online Sessions',
+    items: [
+      { label: 'Create sessions', value: 'CREATE_ONLINE_SESSION' },
+      { label: 'Schedule sessions', value: 'SCHEDULE_ONLINE_SESSION' },
+      { label: 'View sessions', value: 'VIEW_ONLINE_SESSION' },
+      { label: 'Edit sessions', value: 'EDIT_ONLINE_SESSION' },
+      { label: 'Cancel sessions', value: 'CANCEL_ONLINE_SESSION' },
+      { label: 'Start sessions', value: 'START_ONLINE_SESSION' },
+      { label: 'Join sessions', value: 'JOIN_ONLINE_SESSION' },
+      { label: 'Manage participants', value: 'MANAGE_ONLINE_SESSION_PARTICIPANTS' },
+      { label: 'Conduct sessions (legacy)', value: 'CONDUCT_ONLINE_SESSION' },
+    ],
+  },
+  feedback: {
+    title: 'Feedback',
+    items: [
+      { label: 'Create feedback forms', value: 'CREATE_FEEDBACK_FORM' },
+      { label: 'View feedback responses', value: 'VIEW_FEEDBACK_RESPONSES' },
     ],
   },
 } as const;
@@ -185,7 +243,7 @@ export default function AdministrationPage({ params }: { params: { domain: strin
         permissions: selectedPermissions,
       });
       await loadUsers();
-      showMessage('Permissions updated successfully', 'success');
+      showMessage('Permissions updated successfully. The selected user can refresh their page to see the updated access.', 'success');
     } catch (error) {
       showMessage(error instanceof Error ? error.message : 'Failed to update permissions');
     }

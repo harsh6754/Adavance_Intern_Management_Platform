@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { api, LoginResponse } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { formatCurrentYear } from '@/lib/date-format';
 import {
   ArrowRight,
   Eye,
@@ -189,11 +190,11 @@ export default function AdminLoginPage() {
             <div className="login-footer-links">
               <Link href="#">nexora.io</Link>
               <span>•</span>
-              <Link href="#">Privacy Policy</Link>
+              <Link href="/privacy-policy">Privacy Policy</Link>
               <span>•</span>
-              <Link href="#">Terms</Link>
+              <Link href="/terms">Terms</Link>
             </div>
-            <div className="login-copyright">© 2026 NEXORA. All rights reserved.</div>
+            <div className="login-copyright">© {formatCurrentYear()} NEXORA. All rights reserved.</div>
           </div>
 
           <div className="login-bottom-link">

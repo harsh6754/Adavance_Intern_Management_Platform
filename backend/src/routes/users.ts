@@ -51,6 +51,7 @@ const permissions = [
   'JOIN_ONLINE_SESSION',
   'MANAGE_ONLINE_SESSION_PARTICIPANTS',
   'MANAGE_ACCOUNT_STATUS',
+  'MANAGE_COMPANY_SETTINGS',
   'VIEW_INTERN_ATTENDANCE',
   'VIEW_INTERN_TIMELINE',
   'VIEW_INTERN_LEAVE',
@@ -97,6 +98,36 @@ const userSchema = Joi.object({
 
 router.use('/:domain/users', authenticate, resolveTenant, requireSameTenant);
 router.use('/:domain/roles', authenticate, resolveTenant, requireSameTenant);
+
+router.get('/:domain/users/me', (req: Request, res: Response) => {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  res.json({ role: req.user.role, permissions: req.user.permissions ?? [] });
+});
+
+router.get('/:domain/users/supervisors', async (req: Request, res: Response) => {
+  try {
+    const canCreateIntern = ['TEAM_LEAD', 'MANAGER', 'PRIMARY_ADMIN', 'DIRECTOR', 'SUPER_ADMIN'].includes(req.user?.role || '')
+      || req.user?.permissions?.some((permission) => ['CREATE_INTERN', 'MANAGE_INTERNS'].includes(permission));
+    if (!canCreateIntern) {
+      res.status(403).json({ error: 'Intern creation permission required' });
+      return;
+    }
+
+    const users = await query(
+      `SELECT id, first_name, last_name, role, email, is_active
+       FROM ${tenantTable(req.tenantSchema!, 'users')}
+       WHERE role != 'INTERN' AND is_active = true
+       ORDER BY first_name, last_name`
+    );
+    res.json(users);
+  } catch (err) {
+    console.error('Failed to fetch intern supervisors:', err);
+    res.status(500).json({ error: 'Failed to fetch intern supervisors' });
+  }
+});
 
 router.get('/:domain/users', authenticate, resolveTenant, requireSameTenant, async (req: Request, res: Response) => {
   try {

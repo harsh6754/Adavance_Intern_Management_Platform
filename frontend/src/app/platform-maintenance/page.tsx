@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { confirmAction, showMessage } from '@/lib/swal';
+import { formatDateTime as formatAppDateTime, formatTime } from '@/lib/date-format';
 
 type ModuleKey = 'intern' | 'employee' | 'company_admin' | 'platform_admin';
 type EffectiveStatus = 'SCHEDULED' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
@@ -75,8 +76,8 @@ function statusStyle(status: EffectiveStatus) {
   return 'bg-slate-100 text-slate-700';
 }
 
-function formatDateTime(value: string) {
-  return new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+function formatDateTime(value: string | Date) {
+  return formatAppDateTime(value);
 }
 
 function durationLabel(startsAt: string, endsAt: string) {
@@ -246,7 +247,7 @@ export default function PlatformMaintenancePortal() {
       <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div><p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-800">Centralized service control</p><h1 className="mt-1 text-2xl font-bold text-slate-950">Maintenance management</h1><p className="mt-1 text-sm text-slate-500">Schedule service windows and publish notices across selected application portals.</p></div>
-          <div className="flex items-center gap-2"><p className="hidden text-xs text-slate-500 sm:block">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Live status'}</p><button type="button" onClick={() => void loadSchedules()} disabled={isLoading} className="btn-secondary gap-2"><RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh</button></div>
+          <div className="flex items-center gap-2"><p className="hidden text-xs text-slate-500 sm:block">{lastUpdated ? `Updated ${formatTime(lastUpdated)}` : 'Live status'}</p><button type="button" onClick={() => void loadSchedules()} disabled={isLoading} className="btn-secondary gap-2"><RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh</button></div>
         </div>
 
         <nav aria-label="Maintenance portal sections" className="flex gap-1 overflow-x-auto border-b border-slate-200">
@@ -311,7 +312,7 @@ export default function PlatformMaintenancePortal() {
         {section === 'history' && <section className="rounded-lg border border-slate-200 bg-white"><div className="border-b border-slate-100 px-5 py-4"><h2 className="font-semibold">Maintenance history</h2><p className="mt-1 text-sm text-slate-500">Completed events and cancellations remain available for review.</p></div><ScheduleTable schedules={historySchedules} onEdit={editSchedule} onCancel={cancelSchedule} history /></section>}
 
         {section === 'system' && <section className="grid gap-4 lg:grid-cols-[0.8fr_1.2fr]">
-          <div className="rounded-lg border border-slate-200 bg-white p-5"><div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-800"><Activity className="h-5 w-5" /></span><div><h2 className="font-semibold">Maintenance service</h2><p className="text-sm text-emerald-800">{error ? 'Needs attention' : isLoading ? 'Checking status' : 'Operational'}</p></div></div><p className="mt-4 text-sm leading-6 text-slate-600">Schedule windows are stored centrally. Portal status is evaluated against server time; open pages refresh the notice status every five seconds.</p><p className="mt-3 text-xs text-slate-500">Last successful sync: {lastUpdated ? lastUpdated.toLocaleString() : 'Not available'}</p></div>
+          <div className="rounded-lg border border-slate-200 bg-white p-5"><div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-800"><Activity className="h-5 w-5" /></span><div><h2 className="font-semibold">Maintenance service</h2><p className="text-sm text-emerald-800">{error ? 'Needs attention' : isLoading ? 'Checking status' : 'Operational'}</p></div></div><p className="mt-4 text-sm leading-6 text-slate-600">Schedule windows are stored centrally. Portal status is evaluated against server time; open pages refresh the notice status every five seconds.</p><p className="mt-3 text-xs text-slate-500">Last successful sync: {lastUpdated ? formatDateTime(lastUpdated) : 'Not available'}</p></div>
           <div className="rounded-lg border border-slate-200 bg-white p-5"><h2 className="font-semibold">Connected application modules</h2><p className="mt-1 text-sm text-slate-500">Maintenance announcements are available to all app sections through the shared status service.</p><div className="mt-4 grid gap-2 sm:grid-cols-2">{MODULE_OPTIONS.map(({ id, label, description, icon: Icon }) => <div key={id} className="flex items-center gap-3 rounded-lg border border-slate-100 bg-slate-50 p-3"><span className="flex h-8 w-8 items-center justify-center rounded-md bg-white text-teal-800"><Icon className="h-4 w-4" /></span><div><p className="text-sm font-medium text-slate-900">{label}</p><p className="text-xs text-slate-500">{description}</p></div><CheckCircle2 className="ml-auto h-4 w-4 text-emerald-700" /></div>)}</div></div>
         </section>}
 

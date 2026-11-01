@@ -12,6 +12,7 @@ import DocumentVerificationModal, {
 } from '@/components/DocumentVerificationModal';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { confirmAction } from '@/lib/swal';
+import { formatDate } from '@/lib/date-format';
 import {
   Building2, Users, CheckCircle2, AlertCircle,
   FileText, Shield, RefreshCw, Eye,
@@ -324,7 +325,7 @@ export default function PlatformCompaniesPage({ params }: { params: { domain: st
                         <td>{co.internCount}</td>
                         <td>
                           <span className="muted">
-                            {new Date(co.registrationDate).toLocaleDateString()}
+                            {formatDate(co.registrationDate)}
                           </span>
                         </td>
                         <td style={{ whiteSpace: 'nowrap' }}>

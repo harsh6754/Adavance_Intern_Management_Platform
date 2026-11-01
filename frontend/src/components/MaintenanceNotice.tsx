@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { Wrench, Clock3, ShieldCheck } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
+import { formatDateTime as formatAppDateTime } from '@/lib/date-format';
 
 type MaintenanceModule = 'intern' | 'employee' | 'company_admin' | 'platform_admin';
 
@@ -28,9 +29,7 @@ function moduleForRole(role?: string): MaintenanceModule {
 }
 
 function formatDateTime(value: string) {
-  return new Date(value).toLocaleString([], {
-    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
-  });
+  return formatAppDateTime(value);
 }
 
 function countdownLabel(milliseconds: number) {

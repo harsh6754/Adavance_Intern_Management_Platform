@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useToast } from '@/components/Toast';
+import { formatLongDate } from '@/lib/date-format';
 import {
   ArrowLeft, ArrowRight, Building2, Check, ShieldCheck,
   Eye, EyeOff, AlertCircle, CheckCircle2,
@@ -718,7 +719,7 @@ function Step4({ form, set, errs }: {
         <div className="reg-sig-preview">
           <p className="reg-sig-preview-label">Signature preview</p>
           <p className="reg-sig-preview-name">{form.signatureName}</p>
-          <p className="reg-sig-preview-date">Signed: {new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</p>
+          <p className="reg-sig-preview-date">Signed: {formatLongDate(new Date())}</p>
         </div>
       )}
     </div>

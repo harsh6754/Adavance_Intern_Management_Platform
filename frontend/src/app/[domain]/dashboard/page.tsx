@@ -11,16 +11,14 @@ import { DashboardLayout } from '@/components/DashboardLayout';
 import { DashboardBarChart, DashboardDoughnutChart } from '@/components/ChartWidgets';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { DashboardAnalytics } from '@/lib/api';
+import { formatDate as formatAppDate, formatTime as formatAppTime } from '@/lib/date-format';
 
 function formatDate(value?: string | null) {
-  if (!value) return 'Not scheduled';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'Not scheduled' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return formatAppDate(value, 'Not scheduled');
 }
 
 function formatTime(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return formatAppTime(value, '');
 }
 
 interface InternTaskSummary {

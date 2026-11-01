@@ -40,18 +40,100 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    const stored = localStorage.getItem('auth');
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored);
-        setToken(parsed.token);
-        setUser(normalizeUser(parsed.user));
-        setCompany(normalizeCompany(parsed.company));
-      } catch {
-        localStorage.removeItem('auth');
+    let cancelled = false;
+    const restoreSession = async () => {
+      const stored = localStorage.getItem('auth');
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored) as { token: string; user: AuthUser; company: Company };
+          const normalizedUser = normalizeUser(parsed.user);
+          const normalizedCompany = normalizeCompany(parsed.company);
+          setToken(parsed.token);
+          setUser(normalizedUser);
+          setCompany(normalizedCompany);
+
+          if (parsed.token && normalizedCompany?.domain && normalizedUser) {
+            try {
+              const access = await api<{ role: string; permissions: string[] }>(
+                `/${normalizedCompany.domain}/users/me`,
+                { token: parsed.token }
+              );
+              if (!cancelled) {
+                const refreshedUser = normalizeUser({
+                  ...normalizedUser,
+                  role: access.role,
+                  permissions: access.permissions,
+                });
+                setUser(refreshedUser);
+                localStorage.setItem('auth', JSON.stringify({
+                  token: parsed.token,
+                  user: refreshedUser,
+                  company: normalizedCompany,
+                }));
+              }
+            } catch (error) {
+              console.warn('Unable to refresh the signed-in user access profile.', error);
+            }
+          }
+        } catch {
+          localStorage.removeItem('auth');
+        }
       }
-    }
-    setIsLoading(false);
+      if (!cancelled) setIsLoading(false);
+    };
+
+    void restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let refreshing = false;
+    const refreshAccess = async () => {
+      if (refreshing) return;
+      const stored = localStorage.getItem('auth');
+      if (!stored) return;
+      try {
+        const parsed = JSON.parse(stored) as { token: string; user: AuthUser; company: Company };
+        const normalizedCompany = normalizeCompany(parsed.company);
+        if (!parsed.token || !normalizedCompany?.domain || !parsed.user) return;
+        refreshing = true;
+        const access = await api<{ role: string; permissions: string[] }>(
+          `/${normalizedCompany.domain}/users/me`,
+          { token: parsed.token }
+        );
+        const currentAuth = localStorage.getItem('auth');
+        if (cancelled || !currentAuth || (JSON.parse(currentAuth) as { token?: string }).token !== parsed.token) return;
+        const refreshedUser = normalizeUser({
+          ...parsed.user,
+          role: access.role,
+          permissions: access.permissions,
+        });
+        setUser(refreshedUser);
+        localStorage.setItem('auth', JSON.stringify({
+          token: parsed.token,
+          user: refreshedUser,
+          company: normalizedCompany,
+        }));
+      } catch (error) {
+        console.warn('Unable to refresh the signed-in user access profile.', error);
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refreshAccess();
+    };
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
   }, []);
 
   const login = (newToken: string, newUser: AuthUser, newCompany: Company) => {

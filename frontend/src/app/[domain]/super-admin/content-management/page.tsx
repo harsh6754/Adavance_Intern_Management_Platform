@@ -7,6 +7,7 @@ import {
 } from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { Sparkles, Save, Plus, FileText, Layers } from 'lucide-react';
+import { PRIVACY_POLICY_CONTENT, TERMS_OF_SERVICE_CONTENT } from '@/lib/legal-content';
 
 interface ContentItem {
   section_key: string; section_name: string;
@@ -40,6 +41,20 @@ const SECTION_DEFAULTS: Record<string, { name: string; value: Record<string, unk
   benefits: {
     name: 'Benefits',
     value: ['Reduce manual intern management overhead', 'Centralize task, attendance, and performance data'],
+  },
+  privacy_policy: {
+    name: 'Privacy Policy',
+    value: {
+      title: 'Privacy Policy',
+      body: PRIVACY_POLICY_CONTENT,
+    },
+  },
+  terms_of_service: {
+    name: 'Terms of Service',
+    value: {
+      title: 'Terms of Service',
+      body: TERMS_OF_SERVICE_CONTENT,
+    },
   },
 };
 
@@ -76,12 +91,27 @@ export default function ContentManagementPage({ params }: { params: { domain: st
   };
 
   const saveSection = async (key: string) => {
-    const entry = content[key]; if (!entry) return;
+    const entry = content[key];
+    const contentValue = entry?.content_value ?? SECTION_DEFAULTS[key].value;
+    if (
+      (key === 'privacy_policy' || key === 'terms_of_service')
+      && !String((contentValue as Record<string, unknown>).body ?? '').trim()
+    ) {
+      setError('Add the legal document content before publishing.');
+      return;
+    }
     setSaving(key);
     try {
-      await api.post('/content/admin/content', { sectionKey: key, sectionName: SECTION_DEFAULTS[key].name, contentValue: entry.content_value, status: 'PUBLISHED' });
+      await api.post('/content/admin/content', { sectionKey: key, sectionName: SECTION_DEFAULTS[key].name, contentValue, status: 'PUBLISHED' });
       setMsg(`"${SECTION_DEFAULTS[key].name}" published.`);
-      setContent(prev => ({ ...prev, [key]: { ...prev[key], status: 'PUBLISHED' } }));
+      setContent(prev => ({
+        ...prev,
+        [key]: {
+          ...(prev[key] ?? { section_key: key, section_name: SECTION_DEFAULTS[key].name, updated_at: '' }),
+          content_value: contentValue,
+          status: 'PUBLISHED',
+        },
+      }));
     } catch (e) { setError(e instanceof Error ? e.message : 'Save failed'); }
     finally { setSaving(''); }
   };
@@ -163,6 +193,10 @@ export default function ContentManagementPage({ params }: { params: { domain: st
 
         {msg && <SAAlert type="success">{msg}</SAAlert>}
         {error && <SAAlert type="error">{error}</SAAlert>}
+
+        <SAAlert type="info">
+          Privacy Policy and Terms are published publicly only after a platform administrator reviews and publishes them. Replace the legal draft text with approved content first.
+        </SAAlert>
 
         {loading ? <SACard><SASkeleton rows={6} /></SACard> : activeTab === 'sections' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>

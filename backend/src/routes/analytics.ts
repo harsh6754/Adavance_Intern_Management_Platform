@@ -1,11 +1,17 @@
 import { Router, Request, Response } from 'express';
 import { query, tenantTable } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
-import { requireMinRole, requireSameTenant } from '../middleware/rbac';
+import { requireMinRoleOrPermission, requireSameTenant } from '../middleware/rbac';
 
 const router = Router({ mergeParams: true });
 
-router.use('/:domain/analytics', authenticate, resolveTenant, requireSameTenant, requireMinRole('MANAGER'));
+router.use(
+  '/:domain/analytics',
+  authenticate,
+  resolveTenant,
+  requireSameTenant,
+  requireMinRoleOrPermission('MANAGER', 'VIEW_REPORTS')
+);
 
 router.get('/:domain/analytics/dashboard', async (req: Request, res: Response) => {
   try {

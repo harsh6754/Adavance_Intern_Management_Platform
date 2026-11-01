@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { CalendarDays, CheckCircle2, Clock3, Coffee, LogIn, LogOut, Timer } from 'lucide-react';
+import { formatDate, formatLongDate, formatTime } from '@/lib/date-format';
 
 interface AttendanceRecord {
   id: string;
@@ -124,7 +125,7 @@ function LeaveSelfService({
       <section className="card">
         <h3 className="mb-4 font-semibold">My requests</h3>
         <div className="divide-y divide-slate-100">{ownRequests.map((request) => <div key={request.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-          <div><p className="text-sm font-medium text-slate-900">{request.leave_type} · {Number(request.total_days || 0)} day(s)</p><p className="mt-1 text-xs text-slate-500">{new Date(request.start_date).toLocaleDateString()} – {new Date(request.end_date).toLocaleDateString()} · {request.status}</p>{request.decision_reason && <p className="mt-1 text-xs text-slate-500">Decision: {request.decision_reason}</p>}</div>
+          <div><p className="text-sm font-medium text-slate-900">{request.leave_type} · {Number(request.total_days || 0)} day(s)</p><p className="mt-1 text-xs text-slate-500">{formatDate(request.start_date)} – {formatDate(request.end_date)} · {request.status}</p>{request.decision_reason && <p className="mt-1 text-xs text-slate-500">Decision: {request.decision_reason}</p>}</div>
           {request.status === 'PENDING' && <button type="button" onClick={() => onCancel(request.id)} className="text-sm font-medium text-rose-700 hover:text-rose-900">Cancel</button>}
         </div>)}{!ownRequests.length && <p className="py-4 text-sm text-slate-500">No leave requests yet.</p>}</div>
       </section>
@@ -262,7 +263,7 @@ export default function AttendancePage({ params }: { params: { domain: string } 
   const hasCheckedIn = Boolean(today?.check_in);
   const isCheckedOut = Boolean(today?.check_out);
   const isOnBreak = today?.status === 'ON_BREAK';
-  const formattedToday = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const formattedToday = formatLongDate(new Date());
   const workMinutes = Number(today?.total_working_minutes || 0);
 
   return (
@@ -288,7 +289,7 @@ export default function AttendancePage({ params }: { params: { domain: string } 
                     <span className={`h-2 w-2 rounded-full ${isOnBreak ? 'bg-amber-300' : hasCheckedIn && !isCheckedOut ? 'bg-emerald-300' : 'bg-slate-400'}`} />
                     {(today?.status || 'NOT_CHECKED_IN').replace(/_/g, ' ')}
                   </span>
-                  {today?.check_in && <span className="text-sm text-slate-300">Checked in at {new Date(today.check_in).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>}
+                  {today?.check_in && <span className="text-sm text-slate-300">Checked in at {formatTime(today.check_in)}</span>}
                 </div>
                 <h3 className="mt-4 text-2xl font-bold tracking-tight sm:text-3xl">{isCheckedOut ? 'Workday complete' : isOnBreak ? 'Enjoy your break' : hasCheckedIn ? 'You’re checked in' : 'Ready to start your day?'}</h3>
                 <p className="mt-2 max-w-lg text-sm leading-6 text-slate-300">{isCheckedOut ? 'Your attendance has been recorded for today.' : isOnBreak ? 'Remember to end your break when you return.' : hasCheckedIn ? 'Keep your attendance up to date as your workday progresses.' : 'Check in to start recording your workday.'}</p>
@@ -302,7 +303,7 @@ export default function AttendancePage({ params }: { params: { domain: string } 
           </section>
 
           <section className="grid gap-4 sm:grid-cols-3">
-            <div className="card"><div className="flex items-center gap-3"><span className="rounded-xl bg-teal-50 p-3 text-teal-700"><LogIn className="h-5 w-5" /></span><div><p className="text-sm text-slate-500">Check-in time</p><p className="mt-1 text-xl font-bold text-slate-900">{today?.check_in ? new Date(today.check_in).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—'}</p></div></div></div>
+            <div className="card"><div className="flex items-center gap-3"><span className="rounded-xl bg-teal-50 p-3 text-teal-700"><LogIn className="h-5 w-5" /></span><div><p className="text-sm text-slate-500">Check-in time</p><p className="mt-1 text-xl font-bold text-slate-900">{today?.check_in ? formatTime(today.check_in) : '—'}</p></div></div></div>
             <div className="card"><div className="flex items-center gap-3"><span className="rounded-xl bg-amber-50 p-3 text-amber-700"><Coffee className="h-5 w-5" /></span><div><p className="text-sm text-slate-500">Break taken</p><p className="mt-1 text-xl font-bold text-slate-900">{today?.break_duration_minutes || 0}<span className="ml-1 text-sm font-medium text-slate-500">min</span></p></div></div></div>
             <div className="card"><div className="flex items-center gap-3"><span className="rounded-xl bg-blue-50 p-3 text-blue-700"><Timer className="h-5 w-5" /></span><div><p className="text-sm text-slate-500">Hours worked</p><p className="mt-1 text-xl font-bold text-slate-900">{workMinutes ? `${Math.floor(workMinutes / 60)}h ${workMinutes % 60}m` : hasCheckedIn && !isCheckedOut ? 'In progress' : '0h 0m'}</p></div></div></div>
           </section>
@@ -314,7 +315,7 @@ export default function AttendancePage({ params }: { params: { domain: string } 
                 <div key={`${event.type}-${index}`} className="relative flex gap-4 pb-5 last:pb-0">
                   {index < timeline.length - 1 && <span className="absolute left-[9px] top-5 h-full w-px bg-slate-200" />}
                   <span className={`relative mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${event.type === 'CHECK_OUT' ? 'bg-slate-100 text-slate-500' : 'bg-teal-50 text-teal-700'}`}><CheckCircle2 className="h-3.5 w-3.5" /></span>
-                  <div className="flex flex-1 items-center justify-between gap-3"><p className="text-sm font-semibold text-slate-800">{event.label}</p><p className="text-xs text-slate-500">{new Date(event.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</p></div>
+                  <div className="flex flex-1 items-center justify-between gap-3"><p className="text-sm font-semibold text-slate-800">{event.label}</p><p className="text-xs text-slate-500">{formatTime(event.timestamp)}</p></div>
                 </div>
               ))}</div> : <div className="mt-5 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center"><Clock3 className="mx-auto h-6 w-6 text-slate-400" /><p className="mt-2 text-sm font-medium text-slate-700">No activity recorded yet</p><p className="mt-1 text-xs text-slate-500">Your check-in and break events will appear here.</p></div>}
             </div>
@@ -384,7 +385,7 @@ export default function AttendancePage({ params }: { params: { domain: string } 
                 {history.map((record) => (
                   <tr key={record.id} className="border-b last:border-0">
                     <td className="py-3 pr-4">{record.user_name || record.intern_id || 'Intern'}</td>
-                    <td className="py-3 pr-4">{new Date(record.date).toLocaleDateString()}</td>
+                    <td className="py-3 pr-4">{formatDate(record.date)}</td>
                     <td className="py-3 pr-4">{record.status}</td>
                     <td className="py-3 pr-4">{record.break_duration_minutes || 0} min</td>
                     <td className="py-3">{record.total_working_minutes ? `${Math.floor(record.total_working_minutes / 60)}h ${record.total_working_minutes % 60}m` : '0h 0m'}</td>
@@ -411,7 +412,7 @@ export default function AttendancePage({ params }: { params: { domain: string } 
                   <tr key={request.id} className="border-b last:border-0">
                     <td className="py-3 pr-4">{request.user_name || request.intern_id || 'Intern'}</td>
                     <td className="py-3 pr-4">{request.leave_type}</td>
-                    <td className="py-3 pr-4">{new Date(request.start_date).toLocaleDateString()} - {new Date(request.end_date).toLocaleDateString()}</td>
+                    <td className="py-3 pr-4">{formatDate(request.start_date)} - {formatDate(request.end_date)}</td>
                     <td className="py-3 pr-4"><span>{request.status}</span>{request.decision_reason && <span className="mt-1 block text-xs text-slate-500">{request.decision_reason}</span>}</td>
                     <td className="py-3">
                       {canApproveLeave && request.status === 'PENDING' && request.user_id !== user?.id ? (

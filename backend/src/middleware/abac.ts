@@ -30,7 +30,9 @@ const policies: Record<string, Policy> = {
     const user = ctx.req.user;
     if (!user) return false;
     const allowed = ['SUPER_ADMIN', 'DIRECTOR', 'PRIMARY_ADMIN', 'MANAGER', 'TEAM_LEAD'];
-    return allowed.includes(user.role);
+    return allowed.includes(user.role)
+      || hasPermission(user, 'MANAGE_INTERNS')
+      || hasPermission(user, 'CREATE_INTERN');
   },
   conductOnlineSession: (ctx) => {
     const user = ctx.req.user;
@@ -42,7 +44,17 @@ const policies: Record<string, Policy> = {
     const user = ctx.req.user;
     if (!user) return false;
     if (user.role === 'SUPER_ADMIN') return true;
-    return hasPermission(user, 'VIEW_ONLINE_SESSION') || hasPermission(user, 'CONDUCT_ONLINE_SESSION');
+    return [
+      'VIEW_ONLINE_SESSION',
+      'CONDUCT_ONLINE_SESSION',
+      'CREATE_ONLINE_SESSION',
+      'SCHEDULE_ONLINE_SESSION',
+      'EDIT_ONLINE_SESSION',
+      'CANCEL_ONLINE_SESSION',
+      'START_ONLINE_SESSION',
+      'JOIN_ONLINE_SESSION',
+      'MANAGE_ONLINE_SESSION_PARTICIPANTS',
+    ].some((permission) => hasPermission(user, permission));
   },
   createOnlineSession: (ctx) => {
     const user = ctx.req.user;

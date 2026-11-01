@@ -6,6 +6,7 @@ import {
   Plus, Search, Send, Star, Users, X,
 } from 'lucide-react';
 import { useApi, useAuth } from '@/lib/auth-context';
+import { formatDateTime } from '@/lib/date-format';
 
 type QuestionType = 'TEXT' | 'RATING' | 'SINGLE_CHOICE';
 type AudienceMode = 'ALL' | 'INDIVIDUAL';
@@ -80,7 +81,7 @@ function makeQuestion(): FeedbackQuestion {
 }
 
 function displayDate(value: string) {
-  return new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  return formatDateTime(value);
 }
 
 function StatusPill({ complete, total }: { complete: number; total: number }) {

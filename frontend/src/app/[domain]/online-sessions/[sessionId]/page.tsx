@@ -7,6 +7,7 @@ import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { OnlineSessionDetails } from '@/lib/api';
 import { confirmAction } from '@/lib/swal';
+import { formatDateTime, formatTime } from '@/lib/date-format';
 
 type SocketClient = {
   connected: boolean;
@@ -430,7 +431,7 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
             </div>
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
               <div className="text-gray-500">Starts</div>
-              <div className="font-medium">{new Date(session.startTime).toLocaleString()}</div>
+              <div className="font-medium">{formatDateTime(session.startTime)}</div>
             </div>
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
               <div className="text-gray-500">Duration</div>
@@ -492,7 +493,7 @@ export default function SessionRoomPage({ params }: { params: { domain: string; 
                   <div key={message.id} className="rounded bg-white p-2 shadow-sm">
                     <div className="text-sm font-medium">{message.name}</div>
                     <div className="text-sm text-gray-700">{message.text}</div>
-                    <div className="text-xs text-gray-400">{new Date(message.createdAt).toLocaleTimeString()}</div>
+                    <div className="text-xs text-gray-400">{formatTime(message.createdAt)}</div>
                   </div>
                 ))}
               </div>

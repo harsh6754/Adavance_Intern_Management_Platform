@@ -5,6 +5,7 @@ import { DashboardLayout } from '@/components/DashboardLayout';
 import { SAPage, SAPageHeader, SACard, SAAlert, SASkeleton, SAEmpty } from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { Bell, Info, MessageSquare } from 'lucide-react';
+import { formatDateTime } from '@/lib/date-format';
 
 interface TenantNotification {
   id: string;
@@ -63,7 +64,7 @@ export default function TenantNotificationsPage({ params }: { params: { domain: 
                       </span>
                       <div>
                         <p style={{ margin: 0, fontWeight: 700, fontSize: '0.88rem', color: '#0f172a' }}>{n.title}</p>
-                        <p style={{ margin: '0.2rem 0 0', fontSize: '0.72rem', color: '#64748b' }}>{new Date(n.created_at).toLocaleString()}</p>
+                        <p style={{ margin: '0.2rem 0 0', fontSize: '0.72rem', color: '#64748b' }}>{formatDateTime(n.created_at)}</p>
                       </div>
                     </div>
                     <span className="sa-badge active" style={{ fontSize: '0.67rem' }}>{n.type || 'INFO'}</span>

@@ -41,6 +41,9 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
   const apiClient = useApi();
   const { user } = useAuth();
   const normalizedRole = (user?.role || '').toUpperCase();
+  const canCreateIntern = hasPermission(user, 'CREATE_INTERN')
+    || hasPermission(user, 'MANAGE_INTERNS')
+    || hasMinRole(normalizedRole, 'TEAM_LEAD');
   const canManageAccountStatus = hasPermission(user, 'MANAGE_ACCOUNT_STATUS') || hasMinRole(normalizedRole, 'DIRECTOR');
   const [interns, setInterns] = useState<Intern[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -73,7 +76,9 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
         apiClient.get<Intern[]>(`/${params.domain}/interns`),
         apiClient.get<Team[]>(`/${params.domain}/teams`),
         apiClient.get<Department[]>(`/${params.domain}/departments`),
-        apiClient.get<UserOption[]>(`/${params.domain}/users`),
+        canCreateIntern
+          ? apiClient.get<UserOption[]>(`/${params.domain}/users/supervisors`)
+          : Promise.resolve([] as UserOption[]),
       ]);
       setInterns(internRecords);
       setTeams(availableTeams);
@@ -84,7 +89,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
     } finally {
       setIsLoading(false);
     }
-  }, [apiClient, params.domain]);
+  }, [apiClient, canCreateIntern, params.domain]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -162,7 +167,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
         </div>
         <div className="flex gap-2">
           <button type="button" onClick={() => void load()} disabled={isLoading} className="btn-secondary gap-2"><RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh</button>
-          <button type="button" onClick={() => setShowForm(true)} className="btn-primary gap-2"><UserPlus className="h-4 w-4" />Create intern</button>
+          {canCreateIntern && <button type="button" onClick={() => setShowForm(true)} className="btn-primary gap-2"><UserPlus className="h-4 w-4" />Create intern</button>}
         </div>
       </div>
 

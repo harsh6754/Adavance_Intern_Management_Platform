@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { confirmAction } from '@/lib/swal';
+import { formatDate, formatTime } from '@/lib/date-format';
 import {
   Video, Plus, X, Check, Clock, Users, Calendar,
   AlertTriangle, CheckCircle2, PlayCircle, XCircle,
@@ -131,12 +132,12 @@ function SessionCard({
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.85rem', marginBottom: '0.85rem' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: '#475569' }}>
             <Calendar size={12} />
-            {new Date(session.startTime).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+            {formatDate(session.startTime)}
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: '#475569' }}>
             <Clock size={12} />
-            {new Date(session.startTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
-            {session.endTime && ` – ${new Date(session.endTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`}
+            {formatTime(session.startTime)}
+            {session.endTime && ` – ${formatTime(session.endTime)}`}
             {dur ? ` (${dur}m)` : ''}
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: '#475569' }}>
@@ -374,7 +375,7 @@ function JoinModal({ result, onClose }: { result: JoinResult; onClose: () => voi
           <p style={{ margin: '0 0 0.3rem', fontSize: '0.72rem', fontWeight: 700, color: '#15803d',
             textTransform: 'uppercase', letterSpacing: '0.06em' }}>Access Authorised</p>
           <p style={{ margin: 0, fontSize: '0.8rem', color: '#166534', lineHeight: 1.5 }}>
-            Your join token expires at {new Date(result.expiresAt).toLocaleTimeString()}.
+            Your join token expires at {formatTime(result.expiresAt)}.
             Click the button below to enter the session.
           </p>
         </div>

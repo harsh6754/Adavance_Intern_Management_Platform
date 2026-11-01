@@ -94,6 +94,42 @@ router.get('/public', async (_req: Request, res: Response) => {
   }
 });
 
+router.get('/public/legal/:document', async (req: Request, res: Response) => {
+  const sectionKeys: Record<string, string> = {
+    'privacy-policy': 'privacy_policy',
+    terms: 'terms_of_service',
+  };
+  const sectionKey = sectionKeys[req.params.document];
+
+  if (!sectionKey) {
+    res.status(404).json({ error: 'Legal document not found' });
+    return;
+  }
+
+  try {
+    const document = await queryOne<LandingPageContentRow & {
+      section_name: string;
+      updated_at: string;
+    }>(
+      `SELECT section_name, content_value, updated_at
+       FROM landing_page_content
+       WHERE section_key = $1 AND status = 'PUBLISHED'
+       LIMIT 1`,
+      [sectionKey]
+    );
+
+    if (!document) {
+      res.status(404).json({ error: 'This legal document has not been published' });
+      return;
+    }
+
+    res.json(document);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to fetch legal document' });
+  }
+});
+
 router.get('/admin', authenticate, requirePlatformAdmin, async (_req: Request, res: Response) => {
   try {
     const content = await query(

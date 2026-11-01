@@ -12,6 +12,7 @@ import { DashboardBarChart } from '@/components/ChartWidgets';
 import IndiaLoginMap, { LoginCityStatistic, LoginDistrictStatistic, LoginStateStatistic } from '@/components/IndiaLoginMap';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { API_BASE } from '@/lib/api';
+import { formatDateTime, formatTime } from '@/lib/date-format';
 
 interface CompanyStat {
   companyId: string;
@@ -88,7 +89,7 @@ function displayName(role: string) {
 }
 
 function dateTime(value: string) {
-  return new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  return formatDateTime(value);
 }
 
 function MetricCard({ label, value, note, icon: Icon, accent }: {
@@ -259,7 +260,7 @@ export default function PlatformLoginAnalyticsPage({ params }: { params: { domai
     <div className="space-y-5">
       <header className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-end">
         <div className="flex items-start gap-3"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-teal-800"><MapPinned className="h-5 w-5" /></span><div><p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-800">Platform operations · approximate IP geography</p><h1 className="mt-1 text-2xl font-bold text-slate-950">User Login Analytics</h1><p className="mt-1 text-sm text-slate-500">Login sessions, active sessions, and regional usage across all portals.</p></div></div>
-        <div className="flex items-center gap-2"><span className="inline-flex items-center gap-1.5 text-xs text-slate-500"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />Live updates</span><span className="hidden text-xs text-slate-400 sm:inline">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</span><button type="button" onClick={() => void refresh()} disabled={isLoading} className="btn-secondary gap-2"><RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh</button></div>
+        <div className="flex items-center gap-2"><span className="inline-flex items-center gap-1.5 text-xs text-slate-500"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />Live updates</span><span className="hidden text-xs text-slate-400 sm:inline">{lastUpdated ? `Updated ${formatTime(lastUpdated)}` : ''}</span><button type="button" onClick={() => void refresh()} disabled={isLoading} className="btn-secondary gap-2"><RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh</button></div>
       </header>
 
       <section aria-label="Login analytics filters" className="rounded-lg border border-slate-200 bg-white p-4">

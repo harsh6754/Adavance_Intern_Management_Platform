@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { Award, FilePlus2, Send, Sparkles, Download } from 'lucide-react';
+import { formatDate } from '@/lib/date-format';
 
 interface Certificate {
   id: string;
@@ -93,7 +94,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
   const getCertificateSvg = (cert: Certificate) => {
     const issuer = escapeSvg(company?.name || params.domain);
     const recipient = escapeSvg(cert.intern_name || '');
-    const issuedDate = cert.issued_at ? new Date(cert.issued_at).toLocaleDateString() : '';
+    const issuedDate = formatDate(cert.issued_at, '');
     const bodyLines = (cert.description || '').split('\n').map(escapeSvg);
 
     const bodyText = bodyLines
@@ -399,7 +400,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
                 <div className="mt-5 whitespace-pre-line border-t border-amber-100 pt-5 text-sm leading-6 text-slate-600">{c.description}</div>
                 <div className="mt-6 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    {c.issued_at && <p className="text-sm font-medium text-slate-700">Issued {new Date(c.issued_at).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })}</p>}
+                    {c.issued_at && <p className="text-sm font-medium text-slate-700">Issued {formatDate(c.issued_at)}</p>}
                     <p className="mt-1 text-xs text-slate-500">A record of your internship achievement</p>
                   </div>
                   <button type="button" onClick={() => downloadCertificate(c)} className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"><Download className="h-4 w-4" />

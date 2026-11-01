@@ -7,6 +7,7 @@ import {
 } from '@/components/SuperAdminShell';
 import { useApi, useAuth } from '@/lib/auth-context';
 import { FileText, Activity, Shield, Clock, ChevronDown, ChevronUp } from 'lucide-react';
+import { formatDate, formatDateTime } from '@/lib/date-format';
 
 interface AuditLog {
   id: string; company: string; domain: string; user_id: string | null;
@@ -68,7 +69,7 @@ export default function AuditLogsPage({ params }: { params: { domain: string } }
           <SAStatCard icon={<Shield size={16} />} iconColor="blue" value={uniqueActions} label="Unique Actions" />
           <SAStatCard icon={<FileText size={16} />} iconColor="violet" value={uniqueCompanies} label="Companies" />
           <SAStatCard icon={<Clock size={16} />} iconColor="amber"
-            value={logs[0] ? new Date(logs[0].created_at).toLocaleDateString() : '—'}
+            value={formatDate(logs[0]?.created_at)}
             label="Latest Event" />
         </div>
 
@@ -94,7 +95,7 @@ export default function AuditLogsPage({ params }: { params: { domain: string } }
                         style={{ cursor: 'pointer' }}>
                         <td>
                           <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                            {new Date(log.created_at).toLocaleString()}
+                            {formatDateTime(log.created_at)}
                           </span>
                         </td>
                         <td>
