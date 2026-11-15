@@ -6,11 +6,24 @@ import { buildEmployeeId } from '../utils/tenant';
 import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireSameTenant } from '../middleware/rbac';
 import { logAudit } from '../services/audit';
-import { ensureReportingHierarchy, roleLevel, roleRequirements } from '../utils/hierarchy';
-import { sendAccountCredentialsEmail } from '../utils/email';
+import {
+  clearCompanyRoleHierarchy,
+  ensureCompanyHierarchyAccessRequests,
+  ensurePlatformRoleHierarchy,
+  ensureReportingHierarchy,
+  getCompanyRoleHierarchies,
+  getEffectiveRoleHierarchy,
+  RoleHierarchyValidationError,
+  saveCompanyRoleHierarchy,
+  saveCompanyRoleHierarchyNamed,
+  setCompanyRoleHierarchyDefault,
+  updateCompanyRoleHierarchyNamed,
+} from '../utils/hierarchy';
+import { sendAccountCredentialsEmail, sendHierarchyPermissionRequestEmail } from '../utils/email';
 import { buildPortalUrl } from '../utils/tenant';
 
 const router = Router({ mergeParams: true });
+const COMPANY_HIERARCHY_ADMIN_ROLES = ['PRIMARY_ADMIN', 'COMPANY_ADMIN', 'SUPER_ADMIN'];
 
 const permissions = [
   'VIEW_DASHBOARD',
@@ -64,7 +77,7 @@ const permissions = [
 
 function canManageUsers(req: Request): boolean {
   if (!req.user) return false;
-  if (req.user.role === 'SUPER_ADMIN' || req.user.role === 'DIRECTOR' || req.user.role === 'PRIMARY_ADMIN') {
+  if (['SUPER_ADMIN', 'DIRECTOR', 'PRIMARY_ADMIN', 'COMPANY_ADMIN'].includes(req.user.role?.toUpperCase() || '')) {
     return true;
   }
   return Array.isArray(req.user.permissions) && (
@@ -78,7 +91,7 @@ function canManageUsers(req: Request): boolean {
 function canManageAccountStatus(req: Request): boolean {
   if (!req.user) return false;
   const role = req.user.role?.toUpperCase();
-  if (role === 'SUPER_ADMIN' || role === 'DIRECTOR' || role === 'PRIMARY_ADMIN') {
+  if (role === 'SUPER_ADMIN' || role === 'DIRECTOR' || role === 'PRIMARY_ADMIN' || role === 'COMPANY_ADMIN') {
     return true;
   }
   return Array.isArray(req.user.permissions) && req.user.permissions.includes('MANAGE_ACCOUNT_STATUS');
@@ -98,6 +111,253 @@ const userSchema = Joi.object({
 
 router.use('/:domain/users', authenticate, resolveTenant, requireSameTenant);
 router.use('/:domain/roles', authenticate, resolveTenant, requireSameTenant);
+router.use('/:domain/role-hierarchy', authenticate, resolveTenant, requireSameTenant);
+router.use('/:domain/role-hierarchies', authenticate, resolveTenant, requireSameTenant);
+
+router.get('/:domain/role-hierarchy', async (req: Request, res: Response) => {
+  try {
+    await ensurePlatformRoleHierarchy();
+    await ensureCompanyHierarchyAccessRequests();
+    const [settings, company, accessRequest] = await Promise.all([
+      getEffectiveRoleHierarchy(req.tenantSchema!),
+      queryOne<{ allow_company_role_hierarchy: boolean }>(
+        'SELECT allow_company_role_hierarchy FROM public.companies WHERE schema_name = $1',
+        [req.tenantSchema]
+      ),
+      queryOne<{ status: string }>(
+        `SELECT status FROM public.company_hierarchy_access_requests
+         WHERE company_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        [req.user?.companyId]
+      ),
+    ]);
+    const canManage = COMPANY_HIERARCHY_ADMIN_ROLES.includes(req.user?.role?.toUpperCase() || '')
+      && company?.allow_company_role_hierarchy === true;
+    res.json({
+      roles: settings.roles,
+      isCompanyDefault: settings.isCompanyDefault,
+      canManage,
+      accessRequestStatus: accessRequest?.status || null,
+    });
+  } catch (err) {
+    console.error('Failed to load company role hierarchy:', err);
+    res.status(500).json({ error: 'Failed to load role hierarchy' });
+  }
+});
+
+router.post('/:domain/role-hierarchy/permission-request', async (req: Request, res: Response) => {
+  try {
+    if (!req.user || !COMPANY_HIERARCHY_ADMIN_ROLES.includes(req.user.role?.toUpperCase() || '')) {
+      res.status(403).json({ error: 'Only the company admin can request hierarchy editing access.' });
+      return;
+    }
+    await ensureCompanyHierarchyAccessRequests();
+    const company = await queryOne<{ id: string; name: string; domain: string; allow_company_role_hierarchy: boolean }>(
+      'SELECT id, name, domain, allow_company_role_hierarchy FROM public.companies WHERE schema_name = $1',
+      [req.tenantSchema]
+    );
+    if (!company) {
+      res.status(404).json({ error: 'Company not found.' });
+      return;
+    }
+    if (company.allow_company_role_hierarchy) {
+      res.json({ status: 'APPROVED', message: 'Hierarchy editing is already enabled.' });
+      return;
+    }
+    const requester = await queryOne<{ first_name: string; last_name: string; email: string }>(
+      `SELECT first_name, last_name, email FROM ${tenantTable(req.tenantSchema!, 'users')} WHERE id = $1`,
+      [req.user.userId]
+    );
+    if (!requester) {
+      res.status(404).json({ error: 'Company admin account not found.' });
+      return;
+    }
+    const request = await queryOne<{ id: string; status: string }>(
+      `INSERT INTO public.company_hierarchy_access_requests
+       (company_id, requester_id, requester_name, requester_email)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (company_id) WHERE status = 'PENDING' DO NOTHING
+       RETURNING id, status`,
+      [company.id, req.user.userId, `${requester.first_name} ${requester.last_name}`.trim(), requester.email]
+    );
+    const pending = request || await queryOne<{ id: string; status: string }>(
+      `SELECT id, status FROM public.company_hierarchy_access_requests
+       WHERE company_id = $1 AND status = 'PENDING' ORDER BY created_at DESC LIMIT 1`,
+      [company.id]
+    );
+    if (!pending) {
+      res.status(409).json({ error: 'Unable to create the hierarchy permission request.' });
+      return;
+    }
+    let notificationSent = true;
+    let notificationError: string | undefined;
+    try {
+      await sendHierarchyPermissionRequestEmail({
+        companyName: company.name,
+        companyDomain: company.domain,
+        requesterName: `${requester.first_name} ${requester.last_name}`.trim(),
+        requesterEmail: requester.email,
+      });
+    } catch (error) {
+      notificationSent = false;
+      notificationError = error instanceof Error ? error.message : 'Unable to send email notification.';
+      console.error('Hierarchy access request email failed:', error);
+    }
+    res.status(202).json({
+      status: pending.status,
+      message: notificationSent
+        ? 'Request sent to the Platform Admin.'
+        : 'Request saved, but the Platform Admin email could not be sent.',
+      notificationSent,
+      notificationError,
+    });
+  } catch (error) {
+    console.error('Failed to request company hierarchy access:', error);
+    res.status(500).json({ error: 'Failed to request company hierarchy access' });
+  }
+});
+
+router.get('/:domain/role-hierarchies', async (req: Request, res: Response) => {
+  try {
+    const hierarchies = await getCompanyRoleHierarchies(req.tenantSchema!);
+    res.json({ hierarchies, defaultId: hierarchies.find((hierarchy) => hierarchy.isDefault)?.id || null });
+  } catch (error) {
+    console.error('Failed to load saved company hierarchies:', error);
+    res.status(500).json({ error: 'Failed to load saved company hierarchies' });
+  }
+});
+
+router.post('/:domain/role-hierarchies', async (req: Request, res: Response) => {
+  try {
+    if (!req.user || !COMPANY_HIERARCHY_ADMIN_ROLES.includes(req.user.role?.toUpperCase() || '')) {
+      res.status(403).json({ error: 'Company admin access required.' });
+      return;
+    }
+    const access = await queryOne<{ allow_company_role_hierarchy: boolean }>(
+      'SELECT allow_company_role_hierarchy FROM public.companies WHERE schema_name = $1',
+      [req.tenantSchema]
+    );
+    if (!access?.allow_company_role_hierarchy) {
+      res.status(403).json({ error: 'Request and receive Platform Admin approval before saving company hierarchies.' });
+      return;
+    }
+    const hierarchy = await saveCompanyRoleHierarchyNamed(req.tenantSchema!, req.body?.name, req.body?.roles, req.user.userId);
+    res.status(201).json({ hierarchy });
+  } catch (error) {
+    if (error instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    if ((error as { code?: string }).code === '23505') {
+      res.status(409).json({ error: 'A hierarchy with this name already exists in this company.' });
+      return;
+    }
+    console.error('Failed to save named company hierarchy:', error);
+    res.status(500).json({ error: 'Failed to save named company hierarchy' });
+  }
+});
+
+router.put('/:domain/role-hierarchies/:hierarchyId', async (req: Request, res: Response) => {
+  try {
+    if (!req.user || !COMPANY_HIERARCHY_ADMIN_ROLES.includes(req.user.role?.toUpperCase() || '')) {
+      res.status(403).json({ error: 'Company admin access required.' });
+      return;
+    }
+    const access = await queryOne<{ allow_company_role_hierarchy: boolean }>(
+      'SELECT allow_company_role_hierarchy FROM public.companies WHERE schema_name = $1',
+      [req.tenantSchema]
+    );
+    if (!access?.allow_company_role_hierarchy) {
+      res.status(403).json({ error: 'Request and receive Platform Admin approval before editing company hierarchies.' });
+      return;
+    }
+    const hierarchy = await updateCompanyRoleHierarchyNamed(
+      req.tenantSchema!,
+      req.params.hierarchyId,
+      req.body?.roles,
+      req.user.userId
+    );
+    res.json({ hierarchy });
+  } catch (error) {
+    if (error instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    console.error('Failed to update saved company hierarchy:', error);
+    res.status(500).json({ error: 'Failed to update saved company hierarchy' });
+  }
+});
+
+router.patch('/:domain/role-hierarchies/:hierarchyId/default', async (req: Request, res: Response) => {
+  try {
+    const access = await queryOne<{ allow_company_role_hierarchy: boolean }>(
+      'SELECT allow_company_role_hierarchy FROM public.companies WHERE schema_name = $1',
+      [req.tenantSchema]
+    );
+    if (!req.user || !COMPANY_HIERARCHY_ADMIN_ROLES.includes(req.user.role?.toUpperCase() || '') || !access?.allow_company_role_hierarchy) {
+      res.status(403).json({ error: 'Request and receive Platform Admin approval before changing the company default.' });
+      return;
+    }
+    const hierarchy = await setCompanyRoleHierarchyDefault(req.tenantSchema!, req.params.hierarchyId, req.user.userId);
+    res.json({ hierarchy });
+  } catch (error) {
+    if (error instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    console.error('Failed to set company hierarchy default:', error);
+    res.status(500).json({ error: 'Failed to set company hierarchy default' });
+  }
+});
+
+router.put('/:domain/role-hierarchy', async (req: Request, res: Response) => {
+  try {
+    await ensurePlatformRoleHierarchy();
+    const company = await queryOne<{ allow_company_role_hierarchy: boolean }>(
+      'SELECT allow_company_role_hierarchy FROM public.companies WHERE schema_name = $1',
+      [req.tenantSchema]
+    );
+    if (
+      !req.user || !COMPANY_HIERARCHY_ADMIN_ROLES.includes(req.user.role?.toUpperCase() || '')
+      || company?.allow_company_role_hierarchy !== true
+    ) {
+      res.status(403).json({ error: 'Platform Admin has not enabled hierarchy management for this company.' });
+      return;
+    }
+
+    const roles = await saveCompanyRoleHierarchy(req.tenantSchema!, req.body?.roles, req.user.userId);
+    res.json({ roles, isCompanyDefault: true });
+  } catch (err) {
+    if (err instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    console.error('Failed to save company role hierarchy:', err);
+    res.status(500).json({ error: 'Failed to save company role hierarchy' });
+  }
+});
+
+router.delete('/:domain/role-hierarchy', async (req: Request, res: Response) => {
+  try {
+    await ensurePlatformRoleHierarchy();
+    const company = await queryOne<{ allow_company_role_hierarchy: boolean }>(
+      'SELECT allow_company_role_hierarchy FROM public.companies WHERE schema_name = $1',
+      [req.tenantSchema]
+    );
+    if (
+      !req.user || !COMPANY_HIERARCHY_ADMIN_ROLES.includes(req.user.role?.toUpperCase() || '')
+      || company?.allow_company_role_hierarchy !== true
+    ) {
+      res.status(403).json({ error: 'Platform Admin has not enabled hierarchy management for this company.' });
+      return;
+    }
+
+    await clearCompanyRoleHierarchy(req.tenantSchema!);
+    res.json({ message: 'Company now uses the platform default hierarchy.' });
+  } catch (err) {
+    console.error('Failed to reset company role hierarchy:', err);
+    res.status(500).json({ error: 'Failed to reset company role hierarchy' });
+  }
+});
 
 router.get('/:domain/users/me', (req: Request, res: Response) => {
   if (!req.user) {
@@ -116,13 +376,19 @@ router.get('/:domain/users/supervisors', async (req: Request, res: Response) => 
       return;
     }
 
-    const users = await query(
+    const hierarchy = await getEffectiveRoleHierarchy(req.tenantSchema!);
+    const internLevel = hierarchy.roles.find((entry) => entry.name === 'INTERN')?.level;
+    const users = await query<{ id: string; first_name: string; last_name: string; role: string; email: string; is_active: boolean }>(
       `SELECT id, first_name, last_name, role, email, is_active
        FROM ${tenantTable(req.tenantSchema!, 'users')}
        WHERE role != 'INTERN' AND is_active = true
        ORDER BY first_name, last_name`
     );
-    res.json(users);
+    res.json(users.filter((candidate) => {
+      if (['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(candidate.role.toUpperCase())) return false;
+      const level = hierarchy.roles.find((entry) => entry.name === candidate.role.toUpperCase().replace(/[ -]/g, '_'))?.level;
+      return internLevel === undefined || (level !== undefined && level > internLevel);
+    }));
   } catch (err) {
     console.error('Failed to fetch intern supervisors:', err);
     res.status(500).json({ error: 'Failed to fetch intern supervisors' });
@@ -285,7 +551,13 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Selected role does not exist for this company' });
       return;
     }
-    const requirements = roleRequirements(value.role);
+    const hierarchy = await getEffectiveRoleHierarchy(schema);
+    const roleConfiguration = hierarchy.roles.find((entry) => entry.name === value.role.toUpperCase().replace(/[ -]/g, '_'));
+    const requirements = {
+      department: roleConfiguration?.departmentRequired ?? false,
+      team: roleConfiguration?.teamRequired ?? false,
+      reportsTo: roleConfiguration?.reportsToRequired ?? false,
+    };
     if (requirements.department && !value.departmentId) {
       res.status(400).json({ error: 'Department is required for this role.' });
       return;
@@ -323,9 +595,11 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
         `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
         [value.reportsToUserId]
       );
-      const employeeLevel = roleLevel(value.role);
-      const supervisorLevel = supervisor ? roleLevel(supervisor.role) : null;
-      if (!supervisor || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || (employeeLevel !== null && supervisorLevel !== null && supervisorLevel <= employeeLevel)) {
+      const employeeLevel = roleConfiguration?.level ?? null;
+      const supervisorLevel = supervisor
+        ? hierarchy.roles.find((entry) => entry.name === supervisor.role.toUpperCase().replace(/[ -]/g, '_'))?.level ?? null
+        : null;
+      if (!supervisor || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || (employeeLevel !== null && (supervisorLevel === null || supervisorLevel <= employeeLevel))) {
         res.status(400).json({ error: 'Select an active employee with a more senior role as the direct manager.' });
         return;
       }
@@ -423,14 +697,62 @@ router.patch('/:domain/users/:id/role', async (req: Request, res: Response) => {
       return;
     }
 
-    const existingUser = await queryOne(
-      `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND role != 'INTERN'`,
+    const existingUser = await queryOne<{
+      id: string;
+      role: string;
+      department_id: string | null;
+      team_id: string | null;
+      reports_to_user_id: string | null;
+    }>(
+      `SELECT id, role, department_id, team_id, reports_to_user_id
+       FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND role != 'INTERN'`,
       [userId]
     );
 
     if (!existingUser) {
       res.status(404).json({ error: 'User not found' });
       return;
+    }
+
+    const hierarchy = await getEffectiveRoleHierarchy(schema);
+    const roleName = value.role.toUpperCase().replace(/[ -]/g, '_');
+    const newRole = hierarchy.roles.find((entry) => entry.name === roleName);
+    if (
+      (newRole?.departmentRequired && !existingUser.department_id)
+      || (newRole?.teamRequired && !existingUser.team_id)
+      || (newRole?.reportsToRequired && !existingUser.reports_to_user_id)
+    ) {
+      res.status(400).json({ error: 'Update the employee placement and reporting line before assigning this role.' });
+      return;
+    }
+
+    if (existingUser.reports_to_user_id && newRole?.reportsToRequired) {
+      const manager = await queryOne<{ id: string; role: string }>(
+        `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
+        [existingUser.reports_to_user_id]
+      );
+      const managerRole = manager && hierarchy.roles.find(
+        (entry) => entry.name === manager.role.toUpperCase().replace(/[ -]/g, '_')
+      );
+      if (!manager || !newRole || !managerRole || managerRole.level <= newRole.level) {
+        res.status(400).json({ error: 'The employee must report to an active employee with a higher hierarchy level.' });
+        return;
+      }
+    }
+
+    const directReports = await query<{ role: string }>(
+      `SELECT role FROM ${tenantTable(schema, 'users')} WHERE reports_to_user_id = $1 AND is_active = true`,
+      [userId]
+    );
+    if (directReports.length > 0) {
+      const directReportLevels = directReports.map((report) => hierarchy.roles.find(
+        (entry) => entry.name === report.role.toUpperCase().replace(/[ -]/g, '_')
+      )?.level ?? null);
+      const newRoleLevel = newRole?.level ?? (['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(roleName) ? Number.MAX_SAFE_INTEGER : null);
+      if (newRoleLevel === null || directReportLevels.some((level) => level === null || level >= newRoleLevel)) {
+        res.status(400).json({ error: 'This role would invalidate one or more direct reports. Reassign them before changing the role.' });
+        return;
+      }
     }
 
     await query(

@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { queryOne, tenantTable } from '../db';
+import { query, queryOne, tenantTable } from '../db';
 import { renderConfiguredEmail } from '../services/emailTemplates';
 
 interface CompanyRegistrationData {
@@ -764,6 +764,91 @@ export async function sendCompanyActivationEmail(
     console.error('[EMAIL] Error response:', error?.response);
     throw error;
   }
+}
+
+export async function sendHierarchyPermissionRequestEmail(data: {
+  companyName: string;
+  companyDomain: string;
+  requesterName: string;
+  requesterEmail: string;
+}): Promise<void> {
+  const platform = await queryOne<{ schema_name: string }>(
+    "SELECT schema_name FROM public.companies WHERE domain = 'platform'"
+  );
+  const admins = platform?.schema_name
+    ? await query<{ email: string }>(
+      `SELECT email FROM ${tenantTable(platform.schema_name, 'users')}
+       WHERE role = 'PLATFORM_ADMIN' AND is_active = TRUE AND email IS NOT NULL`
+    )
+    : [];
+  const recipients = [...new Set([
+    process.env.ADMIN_EMAIL_ADDRESS?.trim(),
+    ...admins.map((admin) => admin.email.trim()),
+  ].filter((email): email is string => Boolean(email)))];
+  if (recipients.length === 0) {
+    throw new Error('No Platform Admin email address is configured.');
+  }
+
+  const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character] as string);
+  const companyName = escapeHtml(data.companyName);
+  const companyDomain = escapeHtml(data.companyDomain);
+  const requesterName = escapeHtml(data.requesterName);
+  const requesterEmail = escapeHtml(data.requesterEmail);
+  const info = await getTransporter().sendMail({
+    from: {
+      name: 'Hierarchy Access Requests',
+      address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
+    },
+    to: recipients,
+    subject: `Hierarchy editing permission requested: ${data.companyName}`,
+    text: `${data.requesterName} (${data.requesterEmail}) from ${data.companyName} (${data.companyDomain}) requested permission to manage company role hierarchies.`,
+    html: `<h1>Company hierarchy access request</h1>
+      <p><strong>${requesterName}</strong> (${requesterEmail}) from <strong>${companyName}</strong> (${companyDomain}) requested permission to create and manage company role hierarchies.</p>
+      <p>Review and approve or reject this request in Platform Admin &gt; Roles &amp; hierarchy.</p>`,
+  });
+  console.log(`Hierarchy permission request email sent to Platform Admin (${info.messageId}).`);
+}
+
+export async function sendHierarchyPermissionDecisionEmail(data: {
+  companyName: string;
+  companyDomain: string;
+  requesterName: string;
+  requesterEmail: string;
+  decision: 'APPROVED' | 'REJECTED';
+}): Promise<void> {
+  const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character] as string);
+  const approved = data.decision === 'APPROVED';
+  const companyName = escapeHtml(data.companyName);
+  const companyDomain = escapeHtml(data.companyDomain);
+  const requesterName = escapeHtml(data.requesterName);
+  const info = await getTransporter().sendMail({
+    from: {
+      name: 'Hierarchy Access Requests',
+      address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'noreply@dashboard.com',
+    },
+    to: data.requesterEmail,
+    subject: `Hierarchy editing request ${approved ? 'approved' : 'rejected'}: ${data.companyName}`,
+    text: `Hello ${data.requesterName}, your request for ${data.companyName} (${data.companyDomain}) to manage company role hierarchies was ${approved ? 'approved' : 'rejected'} by the Platform Admin.${approved ? ' You can now open Hierarchy Studio to create and manage company hierarchies.' : ' You can contact the Platform Admin if you need more information.'}`,
+    html: `<h1>Company hierarchy access ${approved ? 'approved' : 'rejected'}</h1>
+      <p>Hello ${requesterName},</p>
+      <p>Your request for <strong>${companyName}</strong> (${companyDomain}) to manage company role hierarchies was ${approved ? 'approved' : 'rejected'} by the Platform Admin.</p>
+      ${approved
+        ? '<p>You can now open Hierarchy Studio to create and manage company hierarchies. Other company employees will continue to have read-only access.</p>'
+        : '<p>You can contact the Platform Admin if you need more information.</p>'}`,
+  });
+  console.log(`Hierarchy permission decision email sent to ${data.requesterEmail} (${info.messageId}).`);
 }
 
 export async function sendCompanyDeactivationEmail(

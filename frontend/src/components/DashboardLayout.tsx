@@ -59,7 +59,7 @@ const platformNavItems: NavItem[] = [
 ];
 
 const ROLE_LEVEL: Record<string, number> = {
-  INTERN: 1, TEAM_LEAD: 2, MANAGER: 3, PRIMARY_ADMIN: 4, DIRECTOR: 5, SUPER_ADMIN: 6, PLATFORM_ADMIN: 7,
+  INTERN: 1, TEAM_LEAD: 2, MANAGER: 3, PRIMARY_ADMIN: 4, COMPANY_ADMIN: 4, DIRECTOR: 5, SUPER_ADMIN: 6, PLATFORM_ADMIN: 7,
 };
 
 export function DashboardLayout({ domain, children }: { domain: string; children: React.ReactNode }) {

@@ -3,6 +3,7 @@ export const ROLE_LEVELS = {
   TEAM_LEAD: 2,
   MANAGER: 3,
   PRIMARY_ADMIN: 4,
+  COMPANY_ADMIN: 4,
   DIRECTOR: 5,
   SUPER_ADMIN: 6,
   PLATFORM_ADMIN: 7,
@@ -10,6 +11,11 @@ export const ROLE_LEVELS = {
 
 export function normalizeRole(role?: string): string {
   return typeof role === 'string' ? role.toUpperCase() : '';
+}
+
+export function isCompanyAdmin(role?: string): boolean {
+  const normalizedRole = normalizeRole(role);
+  return ['PRIMARY_ADMIN', 'COMPANY_ADMIN', 'SUPER_ADMIN'].includes(normalizedRole);
 }
 
 export function hasPermission(user: { permissions?: string[] } | null | undefined, permission: string): boolean {

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import sanitizeHtml from 'sanitize-html';
 import { authenticate } from '../middleware/auth';
 import { requirePlatformAdmin } from '../middleware/rbac';
+import { sendHierarchyPermissionDecisionEmail } from '../utils/email';
 import { ensurePlatformOrganizationCatalog, ensureTenantUserPermissions, query, queryOne, tenantTable, withTransaction } from '../db';
 import {
   DEFAULT_EMAIL_TEMPLATES,
@@ -9,6 +10,19 @@ import {
   getPlatformEmailConfiguration,
   type EmailTemplateKey,
 } from '../services/emailTemplates';
+import {
+  clearCompanyRoleHierarchy,
+  ensureCompanyHierarchyAccessRequests,
+  ensurePlatformRoleHierarchy,
+  getPlatformRoleHierarchies,
+  getEffectiveRoleHierarchy,
+  getPlatformRoleHierarchy,
+  RoleHierarchyValidationError,
+  savePlatformRoleHierarchyNamed,
+  savePlatformRoleHierarchy,
+  setPlatformRoleHierarchyDefault,
+  updatePlatformRoleHierarchyNamed,
+} from '../utils/hierarchy';
 
 const router = Router();
 
@@ -51,6 +65,257 @@ async function ensurePlatformRolesTable() {
     ('TEAM_LEAD', 'Team lead', false), ('INTERN', 'Intern', false)
     ON CONFLICT (name) DO NOTHING`);
 }
+
+router.get('/role-hierarchy', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    await ensurePlatformRolesTable();
+    await ensurePlatformRoleHierarchy();
+    await ensureCompanyHierarchyAccessRequests();
+    const [globalHierarchy, companies] = await Promise.all([
+      getPlatformRoleHierarchy(),
+      query<{ id: string; name: string; domain: string; schema_name: string; allow_company_role_hierarchy: boolean }>(
+        `SELECT id, name, domain, schema_name, allow_company_role_hierarchy
+         FROM public.companies WHERE domain != 'platform' ORDER BY name`
+      ),
+    ]);
+    const requests = await query<{ company_id: string; status: string }>(
+      `SELECT DISTINCT ON (company_id) company_id, status
+       FROM public.company_hierarchy_access_requests
+       ORDER BY company_id, created_at DESC`
+    );
+    const requestStatus = new Map(requests.map((request) => [request.company_id, request.status]));
+    const companySettings = await Promise.all(companies.map(async (company) => {
+      try {
+        const hierarchy = await getEffectiveRoleHierarchy(company.schema_name);
+        return {
+          id: company.id,
+          name: company.name,
+          domain: company.domain,
+          allowCompanyRoleHierarchy: company.allow_company_role_hierarchy,
+          hasCompanyHierarchy: hierarchy.isCompanyDefault,
+          hierarchyAccessRequestStatus: requestStatus.get(company.id) || null,
+        };
+      } catch (error) {
+        console.error(`Failed to load hierarchy settings for company ${company.domain}:`, error);
+        throw error;
+      }
+    }));
+    res.json({
+      hierarchy: globalHierarchy,
+      companies: companySettings,
+    });
+  } catch (err) {
+    console.error('Failed to load role hierarchy settings:', err);
+    res.status(500).json({ error: 'Failed to load role hierarchy settings' });
+  }
+});
+
+router.put('/role-hierarchy', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformRolesTable();
+    const hierarchy = await savePlatformRoleHierarchy(req.body?.roles, req.user!.userId);
+    res.json({ hierarchy });
+  } catch (err) {
+    if (err instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    console.error('Failed to save platform role hierarchy:', err);
+    res.status(500).json({ error: 'Failed to save platform role hierarchy' });
+  }
+});
+
+router.get('/role-hierarchies', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    const hierarchies = await getPlatformRoleHierarchies();
+    res.json({ hierarchies, defaultId: hierarchies.find((hierarchy) => hierarchy.isDefault)?.id || null });
+  } catch (error) {
+    console.error('Failed to load saved platform hierarchies:', error);
+    res.status(500).json({ error: 'Failed to load saved platform hierarchies' });
+  }
+});
+
+router.post('/role-hierarchies', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    await ensurePlatformRolesTable();
+    const hierarchy = await savePlatformRoleHierarchyNamed(req.body?.name, req.body?.roles, req.user!.userId);
+    res.status(201).json({ hierarchy });
+  } catch (error) {
+    if (error instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    if ((error as { code?: string }).code === '23505') {
+      res.status(409).json({ error: 'A hierarchy with this name already exists.' });
+      return;
+    }
+    console.error('Failed to save named platform hierarchy:', error);
+    res.status(500).json({ error: 'Failed to save named platform hierarchy' });
+  }
+});
+
+router.put('/role-hierarchies/:hierarchyId', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const hierarchy = await updatePlatformRoleHierarchyNamed(req.params.hierarchyId, req.body?.roles, req.user!.userId);
+    res.json({ hierarchy });
+  } catch (error) {
+    if (error instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    console.error('Failed to update saved platform hierarchy:', error);
+    res.status(500).json({ error: 'Failed to update saved platform hierarchy' });
+  }
+});
+
+router.patch('/role-hierarchies/:hierarchyId/default', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const hierarchy = await setPlatformRoleHierarchyDefault(req.params.hierarchyId, req.user!.userId);
+    res.json({ hierarchy });
+  } catch (error) {
+    if (error instanceof RoleHierarchyValidationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    console.error('Failed to set platform hierarchy default:', error);
+    res.status(500).json({ error: 'Failed to set platform hierarchy default' });
+  }
+});
+
+router.get('/role-hierarchy/requests', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    await ensureCompanyHierarchyAccessRequests();
+    const requests = await query(
+      `SELECT request.id, request.company_id AS "companyId", company.name AS "companyName",
+              company.domain AS "companyDomain", request.requester_name AS "requesterName",
+              request.requester_email AS "requesterEmail", request.status,
+              request.created_at AS "createdAt"
+       FROM public.company_hierarchy_access_requests request
+       JOIN public.companies company ON company.id = request.company_id
+       WHERE request.status = 'PENDING'
+       ORDER BY request.created_at ASC`
+    );
+    res.json({ requests });
+  } catch (error) {
+    console.error('Failed to load company hierarchy access requests:', error);
+    res.status(500).json({ error: 'Failed to load company hierarchy access requests' });
+  }
+});
+
+router.patch('/role-hierarchy/requests/:requestId', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const decision = req.body?.decision;
+    if (decision !== 'approve' && decision !== 'reject') {
+      res.status(400).json({ error: 'Decision must be approve or reject.' });
+      return;
+    }
+    await ensureCompanyHierarchyAccessRequests();
+    const request = await queryOne<{
+      id: string;
+      company_id: string;
+      requester_name: string;
+      requester_email: string;
+      company_name: string;
+      company_domain: string;
+    }>(
+      `SELECT request.id, request.company_id, request.requester_name, request.requester_email,
+              company.name AS company_name, company.domain AS company_domain
+       FROM public.company_hierarchy_access_requests request
+       JOIN public.companies company ON company.id = request.company_id
+       WHERE request.id = $1 AND request.status = 'PENDING'`,
+      [req.params.requestId]
+    );
+    if (!request) {
+      res.status(404).json({ error: 'Pending hierarchy permission request not found.' });
+      return;
+    }
+    await withTransaction(async (client) => {
+      const status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
+      await client.query(
+        `UPDATE public.company_hierarchy_access_requests
+         SET status = $1, reviewed_by = $2, reviewed_at = NOW() WHERE id = $3`,
+        [status, req.user!.userId, request.id]
+      );
+      if (decision === 'approve') {
+        await client.query(
+          `UPDATE public.companies SET allow_company_role_hierarchy = TRUE, updated_at = NOW()
+           WHERE id = $1`,
+          [request.company_id]
+        );
+      }
+    });
+    const status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
+    let notificationSent = true;
+    let notificationError: string | undefined;
+    try {
+      await sendHierarchyPermissionDecisionEmail({
+        companyName: request.company_name,
+        companyDomain: request.company_domain,
+        requesterName: request.requester_name,
+        requesterEmail: request.requester_email,
+        decision: status,
+      });
+    } catch (error) {
+      notificationSent = false;
+      notificationError = error instanceof Error ? error.message : 'Unable to send the decision email.';
+      console.error('Hierarchy access decision email failed:', error);
+    }
+    res.json({
+      message: decision === 'approve' ? 'Company hierarchy editing permission granted.' : 'Request rejected.',
+      notificationSent,
+      notificationError,
+    });
+  } catch (error) {
+    console.error('Failed to decide company hierarchy access request:', error);
+    res.status(500).json({ error: 'Failed to decide company hierarchy access request' });
+  }
+});
+
+router.patch('/role-hierarchy/companies/:companyId', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const enabled = req.body?.allowCompanyRoleHierarchy;
+    if (typeof enabled !== 'boolean') {
+      res.status(400).json({ error: 'allowCompanyRoleHierarchy must be a boolean.' });
+      return;
+    }
+    if (enabled) {
+      res.status(400).json({ error: 'Approve a pending company hierarchy access request to grant editing permission.' });
+      return;
+    }
+    await ensurePlatformRoleHierarchy();
+    const company = await queryOne<{ id: string }>(
+      `UPDATE public.companies SET allow_company_role_hierarchy = $1, updated_at = NOW()
+       WHERE id = $2 AND domain != 'platform' RETURNING id`,
+      [enabled, req.params.companyId]
+    );
+    if (!company) {
+      res.status(404).json({ error: 'Company not found.' });
+      return;
+    }
+    res.json({ message: enabled ? 'Company hierarchy customization enabled.' : 'Company hierarchy customization disabled.' });
+  } catch (err) {
+    console.error('Failed to update company hierarchy permission:', err);
+    res.status(500).json({ error: 'Failed to update company hierarchy permission' });
+  }
+});
+
+router.delete('/role-hierarchy/companies/:companyId', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const company = await queryOne<{ schema_name: string }>(
+      `SELECT schema_name FROM public.companies WHERE id = $1 AND domain != 'platform'`,
+      [req.params.companyId]
+    );
+    if (!company) {
+      res.status(404).json({ error: 'Company not found.' });
+      return;
+    }
+    await clearCompanyRoleHierarchy(company.schema_name);
+    res.json({ message: 'Company now uses the platform default hierarchy.' });
+  } catch (err) {
+    console.error('Failed to reset company role hierarchy:', err);
+    res.status(500).json({ error: 'Failed to reset company role hierarchy' });
+  }
+});
 
 router.get('/roles', authenticate, requirePlatformAdmin, async (_req, res) => {
   try {
