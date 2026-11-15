@@ -36,6 +36,10 @@ export interface ScanResult {
   imageQualityScore?: number;
   authenticityRisk?: 'LOW' | 'MEDIUM' | 'HIGH';
   status: string;
+  verificationProvider?: string;
+  modelName?: string;
+  authorityVerified?: boolean;
+  formatChecks?: Record<string, 'VALID_FORMAT' | 'INVALID_FORMAT' | 'NOT_DETECTED' | 'NOT_APPLICABLE'>;
   message: string;
   suggestedAction?: string;
   detectedIndicators?: string[];
@@ -429,9 +433,7 @@ export default function DocumentVerificationModal({ doc, companyName, onClose, o
                       <ScanLine size={14} /> AI Document Verification
                     </p>
                     <p className="dvm-section-desc">
-                      The scanner performs file validation, OCR extraction, document
-                      classification, and an expected-type comparison — then gives
-                      you a confidence score to guide your review.
+                      Gemini analyzes the uploaded file for document type and readability. Scanning sends the document to Google for processing. This is not an official government authenticity or validity check; review the original and verify it independently before approving.
                     </p>
                     <button className="dvm-scan-btn" onClick={runScan} disabled={!url || scanning}>
                       <ScanLine size={15} />
@@ -574,6 +576,11 @@ export default function DocumentVerificationModal({ doc, companyName, onClose, o
 
                 {/* ── result message ── */}
                 <p className="dvm-result-message">{result!.message}</p>
+                {result!.verificationProvider && (
+                  <p className="text-xs leading-5 text-slate-500">
+                    AI provider: {result!.verificationProvider} ({result!.modelName}). Government verification: {result!.authorityVerified ? 'completed' : 'not performed'}.
+                  </p>
+                )}
 
                 {/* ── suggested action ── */}
                 {result!.suggestedAction && (

@@ -23,6 +23,9 @@ interface Intern {
 interface Team { id: string; name: string; department_id: string; }
 interface Department { id: string; name: string; }
 interface UserOption { id: string; first_name: string; last_name: string; role: string; email: string; is_active: boolean; }
+interface RoleHierarchyResponse {
+  roles: Array<{ name: string; departmentRequired: boolean; teamRequired: boolean; reportsToRequired: boolean }>;
+}
 
 const DEFAULT_LEAVE_OPTIONS = [
   { code: 'SICK', name: 'Sick Leave', defaultDays: 10 },
@@ -49,6 +52,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
   const [teams, setTeams] = useState<Team[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
+  const [placementRequirements, setPlacementRequirements] = useState({ department: true, team: true, reportsTo: true });
   const [showForm, setShowForm] = useState(false);
   const [credentials, setCredentials] = useState<{ internId: string; temporaryPassword: string; portalUrl: string; emailSent: boolean } | null>(null);
   const [form, setForm] = useState({ email: '', firstName: '', lastName: '', teamId: '', departmentId: '', internshipCycle: currentInternshipCycle(), reportsToUserId: '' });
@@ -72,18 +76,25 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
     setIsLoading(true);
     setLoadError('');
     try {
-      const [internRecords, availableTeams, availableDepartments, availableUsers] = await Promise.all([
+      const [internRecords, availableTeams, availableDepartments, availableUsers, hierarchy] = await Promise.all([
         apiClient.get<Intern[]>(`/${params.domain}/interns`),
         apiClient.get<Team[]>(`/${params.domain}/teams`),
         apiClient.get<Department[]>(`/${params.domain}/departments`),
         canCreateIntern
           ? apiClient.get<UserOption[]>(`/${params.domain}/users/supervisors`)
           : Promise.resolve([] as UserOption[]),
+        apiClient.get<RoleHierarchyResponse>(`/${params.domain}/role-hierarchy`),
       ]);
       setInterns(internRecords);
       setTeams(availableTeams);
       setDepartments(availableDepartments);
       setUsers(availableUsers);
+      const internRole = hierarchy.roles.find((role) => role.name === 'INTERN');
+      setPlacementRequirements({
+        department: internRole?.departmentRequired ?? true,
+        team: internRole?.teamRequired ?? true,
+        reportsTo: internRole?.reportsToRequired ?? true,
+      });
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load intern directory.');
     } finally {
@@ -106,6 +117,8 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
     try {
       const payload = {
         ...form,
+        departmentId: form.departmentId || null,
+        teamId: form.teamId || null,
         reportsToUserId: form.reportsToUserId || null,
         leaveConfig: leaveConfig.map((item) => ({
           code: item.code,
@@ -195,9 +208,9 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
             <label className="block text-sm font-medium text-slate-700">Internship cycle<input className="input-field mt-1" placeholder="2026-Q4" value={form.internshipCycle} onChange={(e) => setForm({ ...form, internshipCycle: e.target.value })} required /></label>
             <label className="block text-sm font-medium text-slate-700">First name<input className="input-field mt-1" autoComplete="given-name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required /></label>
             <label className="block text-sm font-medium text-slate-700">Last name<input className="input-field mt-1" autoComplete="family-name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required /></label>
-            <label className="block text-sm font-medium text-slate-700">Department<select className="input-field mt-1" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '' })} required><option value="">Select department</option>{departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-            <label className="block text-sm font-medium text-slate-700">Team<select className="input-field mt-1" value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} disabled={!form.departmentId} required><option value="">Select team</option>{teams.filter((team) => team.department_id === form.departmentId).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
-            <label className="block text-sm font-medium text-slate-700 md:col-span-2">Direct manager<select className="input-field mt-1" value={form.reportsToUserId} onChange={(e) => setForm({ ...form, reportsToUserId: e.target.value })} required><option value="">Select manager</option>{users.filter((u) => u.is_active && !['INTERN', 'PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(u.role.toUpperCase())).map((u) => <option key={u.id} value={u.id}>{u.first_name} {u.last_name} ({u.role.replace(/_/g, ' ')})</option>)}</select></label>
+            <label className="block text-sm font-medium text-slate-700">Department<select className="input-field mt-1" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '' })} required={placementRequirements.department}><option value="">{placementRequirements.department ? 'Select department' : 'Department (optional)'}</option>{departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+            <label className="block text-sm font-medium text-slate-700">Team<select className="input-field mt-1" value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} disabled={!form.departmentId} required={placementRequirements.team}><option value="">{placementRequirements.team ? 'Select team' : 'Team (optional)'}</option>{teams.filter((team) => team.department_id === form.departmentId).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
+            <label className="block text-sm font-medium text-slate-700 md:col-span-2">Direct manager<select className="input-field mt-1" value={form.reportsToUserId} onChange={(e) => setForm({ ...form, reportsToUserId: e.target.value })} required={placementRequirements.reportsTo}><option value="">{placementRequirements.reportsTo ? 'Select manager' : 'Direct manager (optional)'}</option>{users.filter((u) => u.is_active && !['INTERN', 'PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(u.role.toUpperCase())).map((u) => <option key={u.id} value={u.id}>{u.first_name} {u.last_name} ({u.role.replace(/_/g, ' ')})</option>)}</select></label>
           </div>
 
           <div className="border-t border-slate-200 pt-5">

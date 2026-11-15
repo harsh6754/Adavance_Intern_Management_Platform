@@ -51,30 +51,29 @@ interface CompanyRole {
   is_default?: boolean;
 }
 
-function hierarchyRank(role: string): number | null {
-  const normalized = role.toUpperCase().replace(/[ -]/g, '_');
-  if (normalized === 'INTERN') return 1;
-  if (['EMPLOYEE', 'ENGINEER', 'SOFTWARE_ENGINEER'].includes(normalized)) return 2;
-  if (['SENIOR_EMPLOYEE', 'SENIOR_ENGINEER', 'SENIOR_SOFTWARE_ENGINEER'].includes(normalized)) return 3;
-  if (normalized === 'TEAM_LEAD') return 4;
-  if (normalized === 'MANAGER') return 5;
-  if (normalized === 'SENIOR_MANAGER') return 6;
-  if (normalized === 'DIRECTOR') return 7;
-  if (normalized === 'SENIOR_DIRECTOR') return 8;
-  if (normalized === 'VP') return 9;
-  if (['SVP', 'EVP'].includes(normalized)) return 10;
-  if (['CTO', 'CXO'].includes(normalized)) return 11;
-  if (normalized === 'CEO') return 12;
-  return null;
+interface RoleHierarchyEntry {
+  name: string;
+  level: number;
+  departmentRequired: boolean;
+  teamRequired: boolean;
+  reportsToRequired: boolean;
 }
 
-function placementRequirements(role: string) {
+interface RoleHierarchyResponse {
+  roles: RoleHierarchyEntry[];
+}
+
+function roleHierarchyEntry(role: string, hierarchy: RoleHierarchyEntry[]) {
   const normalized = role.toUpperCase().replace(/[ -]/g, '_');
-  const rank = hierarchyRank(normalized);
+  return hierarchy.find((entry) => entry.name === normalized);
+}
+
+function placementRequirements(role: string, hierarchy: RoleHierarchyEntry[]) {
+  const entry = roleHierarchyEntry(role, hierarchy);
   return {
-    department: rank !== null && rank <= 9,
-    team: rank !== null && rank <= 3,
-    reportsTo: normalized !== 'CEO' && !['SVP', 'EVP'].includes(normalized) && rank !== null && rank < 12,
+    department: entry?.departmentRequired ?? false,
+    team: entry?.teamRequired ?? false,
+    reportsTo: entry?.reportsToRequired ?? false,
   };
 }
 
@@ -89,6 +88,7 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
   const canManageUsers = isSuperAdmin || hasPermission(user, 'EDIT_EMPLOYEE') || hasPermission(user, 'MANAGE_USERS') || hasMinRole(normalizedRole, 'DIRECTOR');
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<CompanyRole[]>([]);
+  const [roleHierarchy, setRoleHierarchy] = useState<RoleHierarchyEntry[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -104,21 +104,25 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const formRequirements = placementRequirements(form.role, roleHierarchy);
+  const formRoleLevel = roleHierarchyEntry(form.role, roleHierarchy)?.level;
 
   const load = useCallback(async () => {
     setIsLoading(true);
     setLoadError('');
     try {
-      const [users, availableRoles, availableDepartments, availableTeams] = await Promise.all([
+      const [users, availableRoles, availableDepartments, availableTeams, hierarchy] = await Promise.all([
         apiClient.get<Employee[]>(`/${params.domain}/users`),
         apiClient.get<CompanyRole[]>(`/${params.domain}/roles`),
         apiClient.get<Department[]>(`/${params.domain}/departments`),
         apiClient.get<Team[]>(`/${params.domain}/teams`),
+        apiClient.get<RoleHierarchyResponse>(`/${params.domain}/role-hierarchy`),
       ]);
       setEmployees(users);
       setRoles(availableRoles);
       setDepartments(availableDepartments);
       setTeams(availableTeams);
+      setRoleHierarchy(hierarchy.roles || []);
       setRoleEdits(Object.fromEntries(users.map((user) => [user.id, user.role])));
       setPermissionEdits(Object.fromEntries(users.map((user) => [user.id, user.permissions || []])));
     } catch (err) {
@@ -268,9 +272,14 @@ export default function EmployeesPage({ params }: { params: { domain: string } }
             <label className="block text-sm font-medium text-slate-700">Access role<select className="input-field mt-1" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, teamId: '', reportsToUserId: '' })}>{roles.map((role) => <option key={role.id} value={role.name}>{role.name.replace(/_/g, ' ')}</option>)}</select></label>
             <label className="block text-sm font-medium text-slate-700">First name<input className="input-field mt-1" autoComplete="given-name" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} required /></label>
             <label className="block text-sm font-medium text-slate-700">Last name<input className="input-field mt-1" autoComplete="family-name" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} required /></label>
-            <label className="block text-sm font-medium text-slate-700">Department<select className="input-field mt-1" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '' })} required={placementRequirements(form.role).department}><option value="">{placementRequirements(form.role).department ? 'Select department' : 'Department (optional)'}</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label>
-            <label className="block text-sm font-medium text-slate-700">Team<select className="input-field mt-1" value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} disabled={!form.departmentId} required={placementRequirements(form.role).team}><option value="">{placementRequirements(form.role).team ? 'Select team' : 'Team (optional)'}</option>{teams.filter((team) => team.department_id === form.departmentId).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
-            {form.role.toUpperCase() !== 'CEO' && <label className="block text-sm font-medium text-slate-700 md:col-span-2">Reports to<select className="input-field mt-1" value={form.reportsToUserId} onChange={(e) => setForm({ ...form, reportsToUserId: e.target.value })} required={placementRequirements(form.role).reportsTo}><option value="">{placementRequirements(form.role).reportsTo ? 'Select direct manager' : 'Reports to (optional)'}</option>{employees.filter((employee) => employee.is_active && !['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(employee.role.toUpperCase()) && (hierarchyRank(employee.role) === null || hierarchyRank(form.role) === null || hierarchyRank(employee.role)! > hierarchyRank(form.role)!)).map((employee) => <option key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name} ({employee.role.replace(/_/g, ' ')})</option>)}</select></label>}
+            <label className="block text-sm font-medium text-slate-700">Department<select className="input-field mt-1" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '' })} required={formRequirements.department}><option value="">{formRequirements.department ? 'Select department' : 'Department (optional)'}</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label>
+            <label className="block text-sm font-medium text-slate-700">Team<select className="input-field mt-1" value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} disabled={!form.departmentId} required={formRequirements.team}><option value="">{formRequirements.team ? 'Select team' : 'Team (optional)'}</option>{teams.filter((team) => team.department_id === form.departmentId).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
+            <label className="block text-sm font-medium text-slate-700 md:col-span-2">Reports to<select className="input-field mt-1" value={form.reportsToUserId} onChange={(e) => setForm({ ...form, reportsToUserId: e.target.value })} required={formRequirements.reportsTo}><option value="">{formRequirements.reportsTo ? 'Select direct manager' : 'Reports to (optional)'}</option>{employees.filter((employee) => {
+              const managerLevel = roleHierarchyEntry(employee.role, roleHierarchy)?.level;
+              return employee.is_active
+                && !['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(employee.role.toUpperCase())
+                && (formRoleLevel === undefined || (managerLevel !== undefined && managerLevel > formRoleLevel));
+            }).map((employee) => <option key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name} ({employee.role.replace(/_/g, ' ')})</option>)}</select></label>
           </div>
           <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4"><button type="button" onClick={() => setShowForm(false)} className="btn-secondary">Cancel</button><button type="submit" className="btn-primary">Create employee</button></div>
         </form>

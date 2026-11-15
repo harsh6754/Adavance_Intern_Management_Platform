@@ -7,7 +7,14 @@ import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireMinRoleOrPermission, requireSameTenant } from '../middleware/rbac';
 import { requirePolicy } from '../middleware/abac';
 import { logAudit, createNotification } from '../services/audit';
-import { ensureReportingHierarchy, roleLevel, saveReportingLine, getInternReportingAssignment, getVisibleInternUserIds } from '../utils/hierarchy';
+import {
+  ensureReportingHierarchy,
+  getEffectiveRoleHierarchy,
+  getRoleHierarchyRank,
+  saveReportingLine,
+  getInternReportingAssignment,
+  getVisibleInternUserIds,
+} from '../utils/hierarchy';
 import { sendAccountCredentialsEmail } from '../utils/email';
 
 const router = Router({ mergeParams: true });
@@ -16,13 +23,13 @@ const internSchema = Joi.object({
   email: Joi.string().trim().email().lowercase().required(),
   firstName: Joi.string().required(),
   lastName: Joi.string().required(),
-  teamId: Joi.string().uuid().required(),
-  departmentId: Joi.string().uuid().required(),
+  teamId: Joi.string().uuid().allow(null),
+  departmentId: Joi.string().uuid().allow(null),
   internshipCycle: Joi.string().required(),
   startDate: Joi.date().iso(),
   endDate: Joi.date().iso(),
   skills: Joi.array().items(Joi.string()),
-  reportsToUserId: Joi.string().uuid().required(),
+  reportsToUserId: Joi.string().uuid().allow(null),
   leaveConfig: Joi.array().items(
     Joi.object({
       code: Joi.string().required(),
@@ -118,7 +125,13 @@ router.patch('/:domain/interns/:id/assignments', async (req: Request, res: Respo
       `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
       [value.reportsToUserId]
     );
-    if (!supervisor || supervisor.id === intern.user_id || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || (roleLevel(supervisor.role) !== null && roleLevel(supervisor.role)! <= roleLevel('INTERN')!)) {
+    const [internLevel, supervisorLevel] = supervisor
+      ? await Promise.all([
+          getRoleHierarchyRank(schema, 'INTERN'),
+          getRoleHierarchyRank(schema, supervisor.role),
+        ])
+      : [null, null];
+    if (!supervisor || supervisor.id === intern.user_id || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || internLevel === null || supervisorLevel === null || supervisorLevel <= internLevel) {
       res.status(400).json({ error: "Select an active employee with a more senior role as the intern's direct manager." });
       return;
     }
@@ -144,15 +157,33 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
     const domain = req.params.domain;
     await ensureReportingHierarchy(schema);
     const reportsToUserId = value.reportsToUserId;
-    const team = await queryOne<{ department_id: string }>(
-      `SELECT department_id FROM ${tenantTable(schema, 'teams')} WHERE id = $1 AND is_active = true`,
-      [value.teamId]
-    );
-    const department = await queryOne<{ id: string }>(
+    const hierarchy = await getEffectiveRoleHierarchy(schema);
+    const internRole = hierarchy.roles.find((entry) => entry.name === 'INTERN');
+    const departmentRequired = internRole?.departmentRequired ?? true;
+    const teamRequired = internRole?.teamRequired ?? true;
+    const reportsToRequired = internRole?.reportsToRequired ?? true;
+    if (
+      (departmentRequired && !value.departmentId)
+      || (teamRequired && !value.teamId)
+      || (reportsToRequired && !reportsToUserId)
+    ) {
+      res.status(400).json({ error: 'Department, team, and reporting line must meet the configured intern hierarchy requirements.' });
+      return;
+    }
+
+    const department = value.departmentId ? await queryOne<{ id: string }>(
       `SELECT id FROM ${tenantTable(schema, 'departments')} WHERE id = $1 AND is_active = true`,
       [value.departmentId]
-    );
-    if (!department || !team || team.department_id !== value.departmentId) {
+    ) : null;
+    const team = value.teamId ? await queryOne<{ department_id: string }>(
+      `SELECT department_id FROM ${tenantTable(schema, 'teams')} WHERE id = $1 AND is_active = true`,
+      [value.teamId]
+    ) : null;
+    if (
+      (value.departmentId && !department)
+      || (value.teamId && (!team || team.department_id !== value.departmentId))
+      || (teamRequired && !team)
+    ) {
       res.status(400).json({ error: 'Select an active team that belongs to the chosen department.' });
       return;
     }
@@ -160,7 +191,15 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
       `SELECT id, role FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
       [reportsToUserId]
     ) : null;
-    if (!supervisor || ['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || (roleLevel(supervisor.role) !== null && roleLevel(supervisor.role)! <= roleLevel('INTERN')!)) {
+    const internLevel = internRole?.level ?? null;
+    const supervisorLevel = supervisor
+      ? hierarchy.roles.find((entry) => entry.name === supervisor.role.toUpperCase().replace(/[ -]/g, '_'))?.level ?? null
+      : null;
+    if (reportsToRequired && !supervisor) {
+      res.status(400).json({ error: "Select a direct manager for this intern as required by the company's hierarchy." });
+      return;
+    }
+    if (supervisor && (['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || internLevel === null || supervisorLevel === null || supervisorLevel <= internLevel)) {
       res.status(400).json({ error: "Select an active employee with a more senior role as the intern's direct manager." });
       return;
     }

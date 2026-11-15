@@ -31,6 +31,10 @@ import {
   sendCompanyDeactivationEmail,
   sendCompanyDeletedEmail,
 } from '../utils/email';
+import {
+  DocumentVerificationAgentError,
+  scanCompanyDocumentWithGemini,
+} from '../services/documentVerificationAgent';
 
 const router = Router();
 
@@ -1299,7 +1303,7 @@ function determineClassification(
   };
 }
 
-router.post('/:domain/documents/:documentId/scan', authenticate, async (req: Request, res: Response) => {
+router.post('/:domain/documents/:documentId/scan', authenticate, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const company = await queryOne(
       'SELECT id, name, domain, company_code, status FROM companies WHERE domain = $1',
@@ -1308,11 +1312,6 @@ router.post('/:domain/documents/:documentId/scan', authenticate, async (req: Req
 
     if (!company) {
       res.status(404).json({ error: 'Company not found' });
-      return;
-    }
-
-    if (req.user?.role !== 'PLATFORM_ADMIN' && req.user?.companyId !== company.id) {
-      res.status(403).json({ error: 'Access denied' });
       return;
     }
 
@@ -1336,66 +1335,57 @@ router.post('/:domain/documents/:documentId/scan', authenticate, async (req: Req
     }
 
     const expectedType = String(document.document_type || 'UNKNOWN').toUpperCase();
-
-    /* ── Stage 1: File validation ── */
     const fileQuality = assessFileQuality(document.latest_file_url, document.latest_mime_type);
-
-    /* ── Stage 2: OCR simulation ── */
-    const { extractedText, ocrQuality } = simulateOCR(
+    const scan = await scanCompanyDocumentWithGemini(
       document.latest_file_url,
-      document.document_type,
-      document.document_name,
-    );
-
-    /* ── Stages 3-5: Classify, compare, score ── */
-    const classification = classifyDocument(extractedText, fileQuality, expectedType);
-
-    /* ── Stage 6: Determine outcome ── */
-    const outcome = determineClassification(
+      document.latest_mime_type,
       expectedType,
-      classification.detectedType,
-      classification.overallConfidence,
     );
+    const expectedDisplayName = DOC_SIGNATURES[expectedType]?.aliases[0] ?? expectedType.replace(/_/g, ' ');
+    const detectedDisplayName = DOC_SIGNATURES[scan.detectedType]?.aliases[0] ?? scan.detectedType.replace(/_/g, ' ');
+    const typeMatches = scan.detectedType === expectedType;
+    const classification = scan.confidence < 0.55
+      ? 'LOW_CONFIDENCE'
+      : typeMatches ? 'MATCH' : scan.detectedType === 'UNKNOWN_DOCUMENT' ? 'REVIEW_REQUIRED' : 'MISMATCH';
+    const formatIndicators = Object.entries(scan.formatChecks)
+      .filter(([, result]) => result !== 'NOT_APPLICABLE' && result !== 'NOT_DETECTED')
+      .map(([identifier, result]) => `${identifier.toUpperCase()} format check: ${result.replace(/_/g, ' ').toLowerCase()}`);
 
-    /* ── Estimate pages for PDF ── */
-    let pages: number | undefined;
-    if (fileQuality.isPdf) {
-      pages = 1;  // without real PDF parsing we assume single page
-    }
-
-    const scanResult = {
+    res.json({
       documentId: document.id,
       expectedType,
-      expectedDisplayName: DOC_SIGNATURES[expectedType]?.aliases[0] ?? expectedType.replace(/_/g, ' '),
-      detectedType: classification.detectedType,
-      detectedDisplayName: classification.detectedDisplayName,
-      classification: outcome.classification,
-      confidence: parseFloat(classification.overallConfidence.toFixed(3)),
-      ocrConfidence: parseFloat(Math.min(1, ocrQuality + classification.ocrScore * 0.3).toFixed(3)),
-      structureMatchScore: parseFloat(classification.structureScore.toFixed(3)),
-      keywordMatchScore: parseFloat(
-        Math.min(1, (classification.allScores[expectedType] ?? 0) + 0.05).toFixed(3)
-      ),
-      imageQualityScore: parseFloat(classification.imageQualityScore.toFixed(3)),
-      authenticityRisk: outcome.authenticityRisk,
-      status: outcome.status,
-      message: outcome.message,
-      suggestedAction: outcome.suggestedAction,
-      detectedIndicators: classification.detectedIndicators,
-      imageQualityIssues: classification.imageQualityIssues,
-      extractedText: extractedText.slice(0, 300),
+      expectedDisplayName,
+      detectedType: scan.detectedType,
+      detectedDisplayName,
+      classification,
+      confidence: Number(scan.confidence.toFixed(3)),
+      ocrConfidence: Number(scan.confidence.toFixed(3)),
+      authenticityRisk: 'MEDIUM',
+      status: 'MANUAL_REVIEW_REQUIRED',
+      message: typeMatches
+        ? `Gemini classified this as ${expectedDisplayName}. This is an AI-assisted document-type assessment only; it does not confirm authenticity or government-record validity.`
+        : `Gemini classified this as ${detectedDisplayName}, not the expected ${expectedDisplayName}. Review the document manually.`,
+      suggestedAction: 'Manually inspect the original and use the relevant government verification service where available before approving.',
+      detectedIndicators: [...scan.indicators, ...formatIndicators],
+      imageQualityIssues: [...scan.issues, ...(!scan.isLegible ? ['The document may not be sufficiently legible for reliable review'] : [])],
+      verificationProvider: scan.provider,
+      modelName: scan.model,
+      authorityVerified: false,
+      formatChecks: scan.formatChecks,
       fileValidation: {
         fileValid: fileQuality.fileValid,
         mimeType: fileQuality.mimeType,
-        pages,
+        pages: undefined,
         fileSize: fileQuality.isDataUri
           ? `~${Math.round(document.latest_file_url!.length * 0.75 / 1024)} KB (encoded)`
           : undefined,
       },
-    };
-
-    res.json(scanResult);
+    });
   } catch (err) {
+    if (err instanceof DocumentVerificationAgentError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     console.error(err);
     res.status(500).json({ error: 'Failed to scan company document' });
   }
