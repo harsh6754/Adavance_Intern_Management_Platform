@@ -79,7 +79,14 @@ To run the whole stack with Compose, use `docker compose up --build`. Compose co
 - `GEOIP_API_TOKEN`: optional bearer token for the configured GeoIP provider.
 - Email settings: `EMAIL_SERVICE`, `EMAIL_USER`, `EMAIL_PASSWORD`, `EMAIL_FROM`, or SMTP settings such as `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_SECURE`.
 - `ADMIN_EMAIL_ADDRESS`, `ADMIN_PORTAL_URL`, and `APP_NAME`: administrative notifications and email template configuration.
+- `CAPTCHA_SECRET`: optional secret used to hash short-lived CAPTCHA answers. Set a long, random value in production; `JWT_SECRET` is used when this is unset.
 - Never commit populated environment files, database credentials, email passwords, or signing secrets.
+
+## Login Security Controls
+
+- Platform administrators can set first-login password changes and CAPTCHA globally, override either setting per company, and grant company administrators permission to manage each setting for their own company.
+- Newly generated employee and intern credentials are marked for a password change. When enabled for that company, the API restricts the session to changing the temporary password until the user completes the update.
+- CAPTCHA challenges are generated and validated by the backend. Answers expire after five minutes, are limited to five attempts, are tied to the requesting IP, and are consumed after successful verification. Login requires a valid challenge only when CAPTCHA is enabled for the account's company.
 
 ## Build and Operational Commands
 

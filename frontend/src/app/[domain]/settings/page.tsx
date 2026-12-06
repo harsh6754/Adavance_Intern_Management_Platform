@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { hasPermission } from '@/lib/permissions';
@@ -22,6 +22,19 @@ export default function SettingsPage({ params }: { params: { domain: string } })
   const [newPassword, setNewPassword] = useState('');
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordLoading, setPasswordLoading] = useState(false);
+  const [securitySettings, setSecuritySettings] = useState<{
+    firstLoginPasswordChangeEnabled: boolean;
+    captchaEnabled: boolean;
+    canManageFirstLoginPasswordChange: boolean;
+    canManageCaptcha: boolean;
+  } | null>(null);
+  const [securityMessage, setSecurityMessage] = useState('');
+
+  useEffect(() => {
+    apiClient.get<typeof securitySettings>(`/company/${params.domain}/security-settings`)
+      .then((settings) => setSecuritySettings(settings))
+      .catch(() => setSecuritySettings(null));
+  }, [apiClient, params.domain]);
 
   const handleSave = async () => {
     try {
@@ -51,6 +64,17 @@ export default function SettingsPage({ params }: { params: { domain: string } })
     }
   };
 
+  const updateSecuritySetting = async (field: 'firstLoginPasswordChangeEnabled' | 'captchaEnabled', value: boolean) => {
+    setSecurityMessage('');
+    try {
+      await apiClient.patch(`/company/${params.domain}/security-settings`, { [field]: value });
+      setSecuritySettings((current) => current ? { ...current, [field]: value } : current);
+      setSecurityMessage('Security setting updated.');
+    } catch (err) {
+      setSecurityMessage(err instanceof Error ? err.message : 'Unable to update security setting.');
+    }
+  };
+
   return (
     <DashboardLayout domain={params.domain}>
       <h2 className="text-2xl font-bold mb-6">Company Settings & Branding</h2>
@@ -73,6 +97,25 @@ export default function SettingsPage({ params }: { params: { domain: string } })
 
           <button onClick={handleSave} className="btn-primary">{saved ? 'Saved!' : 'Save Branding'}</button>
         </div>
+      )}
+
+      {securitySettings && (securitySettings.canManageFirstLoginPasswordChange || securitySettings.canManageCaptcha) && (
+        <section className="card mt-6 max-w-xl space-y-4 p-6">
+          <h3 className="text-lg font-semibold">Login Security</h3>
+          {securityMessage && <p role="status" className="text-sm text-slate-600">{securityMessage}</p>}
+          {securitySettings.canManageFirstLoginPasswordChange && (
+            <label className="flex items-center gap-3 text-sm">
+              <input type="checkbox" checked={securitySettings.firstLoginPasswordChangeEnabled} onChange={(event) => void updateSecuritySetting('firstLoginPasswordChangeEnabled', event.target.checked)} />
+              <span>Require new employees and interns to change generated passwords on first login</span>
+            </label>
+          )}
+          {securitySettings.canManageCaptcha && (
+            <label className="flex items-center gap-3 text-sm">
+              <input type="checkbox" checked={securitySettings.captchaEnabled} onChange={(event) => void updateSecuritySetting('captchaEnabled', event.target.checked)} />
+              <span>Require CAPTCHA verification at this company&apos;s login</span>
+            </label>
+          )}
+        </section>
       )}
 
       <div className="card max-w-xl space-y-6">

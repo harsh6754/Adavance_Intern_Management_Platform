@@ -289,54 +289,86 @@ export async function ensureTenantSessionTables(schema: string): Promise<void> {
   });
 }
 
-export async function ensureTenantLeaveTables(schema: string): Promise<void> {
-  await withSchemaLock(schema, async (client) => {
-    await client.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
+export async function ensureTenantLeaveTables(
+  schema: string,
+  client: PoolClient | typeof pool = pool
+): Promise<void> {
+  if (client === pool) {
+    await withSchemaLock(schema, (lockedClient) => ensureTenantLeaveTablesLocked(schema, lockedClient));
+    return;
+  }
 
-    await client.query(
-      `CREATE TABLE IF NOT EXISTS "${schema}".leave_types (
-        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-        code VARCHAR(50) NOT NULL UNIQUE,
-        name VARCHAR(100) NOT NULL,
-        description TEXT,
-        default_allocation_days NUMERIC(6,2) DEFAULT 0,
-        is_enabled BOOLEAN DEFAULT true,
-        requires_attachment BOOLEAN DEFAULT false,
-        allow_half_day BOOLEAN DEFAULT false,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
-      )`
-    );
+  await client.query('SELECT pg_advisory_xact_lock($1)', [schemaLockKey(schema)]);
+  await ensureTenantLeaveTablesLocked(schema, client as PoolClient);
+}
 
-    await client.query(
-      `CREATE TABLE IF NOT EXISTS "${schema}".leave_balances (
-        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-        user_id UUID NOT NULL,
-        leave_type_id UUID NOT NULL,
-        allocated_days NUMERIC(6,2) DEFAULT 0,
-        approved_days NUMERIC(6,2) DEFAULT 0,
-        pending_days NUMERIC(6,2) DEFAULT 0,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW(),
-        UNIQUE(user_id, leave_type_id)
-      )`
-    );
+async function ensureTenantLeaveTablesLocked(schema: string, client: PoolClient): Promise<void> {
+  await client.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
 
-    await client.query(
-      `ALTER TABLE IF EXISTS "${schema}".leave_requests ADD COLUMN IF NOT EXISTS total_days NUMERIC(6,2) DEFAULT 0`
-    );
+  await client.query(
+    `CREATE TABLE IF NOT EXISTS "${schema}".leave_requests (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      user_id UUID NOT NULL,
+      leave_type VARCHAR(50),
+      start_date DATE NOT NULL,
+      end_date DATE NOT NULL,
+      reason TEXT,
+      comments TEXT,
+      attachment_url TEXT,
+      total_days NUMERIC(6,2) DEFAULT 0,
+      status VARCHAR(50) DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED')),
+      reviewed_by UUID,
+      decision_reason TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )`
+  );
 
-    await client.query(
-      `INSERT INTO "${schema}".leave_types (code, name, description, default_allocation_days, is_enabled)
-       VALUES
-         ('SICK',   'Sick Leave',      'Medical or illness-related leave', 10, true),
-         ('CASUAL', 'Casual Leave',    'Personal or casual leave',          5, true),
-         ('WFH',    'Work From Home',  'Remote work day allowance',        10, true),
-         ('FLEXI',  'Flexi Leave',     'Flexible company-defined leave',    5, true),
-         ('PAID',   'Paid Leave',      'Approved paid leave',              12, true)
-       ON CONFLICT (code) DO NOTHING`
-    );
-  });
+  await client.query(
+    `CREATE TABLE IF NOT EXISTS "${schema}".leave_types (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      code VARCHAR(50) NOT NULL UNIQUE,
+      name VARCHAR(100) NOT NULL,
+      description TEXT,
+      default_allocation_days NUMERIC(6,2) DEFAULT 0,
+      is_enabled BOOLEAN DEFAULT true,
+      requires_attachment BOOLEAN DEFAULT false,
+      allow_half_day BOOLEAN DEFAULT false,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )`
+  );
+
+  await client.query(
+    `CREATE TABLE IF NOT EXISTS "${schema}".leave_balances (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      user_id UUID NOT NULL,
+      leave_type_id UUID NOT NULL,
+      allocated_days NUMERIC(6,2) DEFAULT 0,
+      approved_days NUMERIC(6,2) DEFAULT 0,
+      pending_days NUMERIC(6,2) DEFAULT 0,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(user_id, leave_type_id)
+    )`
+  );
+
+  await client.query(
+    `ALTER TABLE IF EXISTS "${schema}".leave_requests
+       ADD COLUMN IF NOT EXISTS leave_type VARCHAR(50),
+       ADD COLUMN IF NOT EXISTS total_days NUMERIC(6,2) DEFAULT 0`
+  );
+
+  await client.query(
+    `INSERT INTO "${schema}".leave_types (code, name, description, default_allocation_days, is_enabled)
+     VALUES
+       ('SICK',   'Sick Leave',      'Medical or illness-related leave', 10, true),
+       ('CASUAL', 'Casual Leave',    'Personal or casual leave',          5, true),
+       ('WFH',    'Work From Home',  'Remote work day allowance',        10, true),
+       ('FLEXI',  'Flexi Leave',     'Flexible company-defined leave',    5, true),
+       ('PAID',   'Paid Leave',      'Approved paid leave',              12, true)
+     ON CONFLICT (code) DO NOTHING`
+  );
 }
 
 export async function ensureCompanyVerificationTables(): Promise<void> {

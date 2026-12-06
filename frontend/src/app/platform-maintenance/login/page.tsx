@@ -6,10 +6,13 @@ import Link from 'next/link';
 import { AlertCircle, ArrowRight, Eye, EyeOff, LockKeyhole, ShieldCheck, Wrench } from 'lucide-react';
 import { api, LoginResponse } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useLoginSecurity } from '@/lib/use-login-security';
+import { CaptchaWidget } from '@/components/CaptchaWidget';
 
 export default function MaintenanceAdminLoginPage() {
   const router = useRouter();
   const { login } = useAuth();
+  const { config: securityConfig, captchaToken, setCaptchaToken, captchaResetKey, resetCaptcha, loading: securityLoading } = useLoginSecurity('platform');
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -23,15 +26,18 @@ export default function MaintenanceAdminLoginPage() {
     try {
       const response = await api<LoginResponse>('/auth/admin-login', {
         method: 'POST',
-        body: { loginId, password },
+        body: { loginId, password, captchaToken },
       });
       if (response.user.role !== 'PLATFORM_ADMIN') {
         setError('Only Platform Admin accounts can access this portal.');
         return;
       }
       login(response.token, response.user, response.company);
-      router.replace('/platform-maintenance');
+      router.replace(response.user.mustChangePassword
+        ? `/${response.company.domain}/change-password`
+        : '/platform-maintenance');
     } catch (loginError) {
+      resetCaptcha();
       setError(loginError instanceof Error ? loginError.message : 'Sign-in failed. Check your credentials and try again.');
     } finally {
       setIsSubmitting(false);
@@ -65,7 +71,10 @@ export default function MaintenanceAdminLoginPage() {
             <label className="block text-sm font-medium text-slate-700">Password
               <span className="relative mt-1.5 block"><input autoComplete="current-password" required type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} className="input-field pr-11" placeholder="Enter your password" /><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((visible) => !visible)} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-slate-500 hover:bg-slate-100">{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></span>
             </label>
-            <button type="submit" disabled={isSubmitting} className="btn-primary w-full gap-2"><LockKeyhole className="h-4 w-4" />{isSubmitting ? 'Signing in…' : 'Continue'}<ArrowRight className="h-4 w-4" /></button>
+            {securityConfig?.captchaEnabled && (
+              <CaptchaWidget resetKey={captchaResetKey} onToken={setCaptchaToken} />
+            )}
+            <button type="submit" disabled={isSubmitting || securityLoading} className="btn-primary w-full gap-2"><LockKeyhole className="h-4 w-4" />{isSubmitting ? 'Signing in…' : 'Continue'}<ArrowRight className="h-4 w-4" /></button>
           </form>
           <p className="mt-6 border-t border-slate-100 pt-5 text-center text-sm text-slate-500">Need the platform dashboard? <Link href="/admin-login" className="font-semibold text-teal-800 hover:text-teal-950">Platform admin sign-in</Link></p>
         </div>

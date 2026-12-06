@@ -23,6 +23,7 @@ import {
   setPlatformRoleHierarchyDefault,
   updatePlatformRoleHierarchyNamed,
 } from '../utils/hierarchy';
+import { ensureSecuritySettingsTables } from '../services/securitySettings';
 
 const router = Router();
 
@@ -1362,6 +1363,110 @@ router.patch('/settings', authenticate, requirePlatformAdmin, async (req, res) =
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to update platform settings' });
+  }
+});
+
+router.get('/security-settings', authenticate, requirePlatformAdmin, async (_req, res) => {
+  try {
+    await ensureSecuritySettingsTables();
+    const [defaults, companies] = await Promise.all([
+      queryOne(
+        `SELECT first_login_password_change_enabled AS "firstLoginPasswordChangeEnabled",
+                captcha_enabled AS "captchaEnabled"
+         FROM public.platform_security_settings WHERE id = TRUE`
+      ),
+      query(
+        `SELECT company.id, company.name, company.domain,
+                setting.first_login_password_change_enabled AS "firstLoginPasswordChangeEnabled",
+                setting.captcha_enabled AS "captchaEnabled",
+                setting.allow_company_password_change_setting AS "allowCompanyPasswordChangeSetting",
+                setting.allow_company_captcha_setting AS "allowCompanyCaptchaSetting"
+         FROM public.companies company
+         JOIN public.company_security_settings setting ON setting.company_id = company.id
+         WHERE company.domain != 'platform' ORDER BY company.name`
+      ),
+    ]);
+    res.json({ defaults, companies });
+  } catch (error) {
+    console.error('Failed to load platform security settings:', error);
+    res.status(500).json({ error: 'Failed to load platform security settings' });
+  }
+});
+
+router.patch('/security-settings', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const { firstLoginPasswordChangeEnabled, captchaEnabled } = req.body || {};
+    if (typeof firstLoginPasswordChangeEnabled !== 'boolean' && typeof captchaEnabled !== 'boolean') {
+      res.status(400).json({ error: 'Provide at least one security setting to update.' });
+      return;
+    }
+    if (firstLoginPasswordChangeEnabled !== undefined && typeof firstLoginPasswordChangeEnabled !== 'boolean') {
+      res.status(400).json({ error: 'firstLoginPasswordChangeEnabled must be a boolean.' });
+      return;
+    }
+    if (captchaEnabled !== undefined && typeof captchaEnabled !== 'boolean') {
+      res.status(400).json({ error: 'captchaEnabled must be a boolean.' });
+      return;
+    }
+    await ensureSecuritySettingsTables();
+    await query(
+      `UPDATE public.platform_security_settings SET
+         first_login_password_change_enabled = COALESCE($1, first_login_password_change_enabled),
+         captcha_enabled = COALESCE($2, captcha_enabled), updated_at = NOW()
+       WHERE id = TRUE`,
+      [firstLoginPasswordChangeEnabled ?? null, captchaEnabled ?? null]
+    );
+    await query(
+      `UPDATE public.company_security_settings SET
+         first_login_password_change_enabled = COALESCE($1, first_login_password_change_enabled),
+         captcha_enabled = COALESCE($2, captcha_enabled), updated_at = NOW()`,
+      [firstLoginPasswordChangeEnabled ?? null, captchaEnabled ?? null]
+    );
+    res.json({ message: 'Security settings applied to all companies.' });
+  } catch (error) {
+    console.error('Failed to update global security settings:', error);
+    res.status(500).json({ error: 'Failed to update global security settings' });
+  }
+});
+
+router.patch('/security-settings/companies/:companyId', authenticate, requirePlatformAdmin, async (req, res) => {
+  try {
+    const values: Array<[string, unknown]> = [
+      ['first_login_password_change_enabled', req.body?.firstLoginPasswordChangeEnabled],
+      ['captcha_enabled', req.body?.captchaEnabled],
+      ['allow_company_password_change_setting', req.body?.allowCompanyPasswordChangeSetting],
+      ['allow_company_captcha_setting', req.body?.allowCompanyCaptchaSetting],
+    ];
+    const requested = values.filter(([, value]) => value !== undefined);
+    if (!requested.length || requested.some(([, value]) => typeof value !== 'boolean')) {
+      res.status(400).json({ error: 'Provide one or more boolean company security settings.' });
+      return;
+    }
+    await ensureSecuritySettingsTables();
+    const columnMap: Record<string, string> = {
+      first_login_password_change_enabled: 'first_login_password_change_enabled',
+      captcha_enabled: 'captcha_enabled',
+      allow_company_password_change_setting: 'allow_company_password_change_setting',
+      allow_company_captcha_setting: 'allow_company_captcha_setting',
+    };
+    const updateSql = requested.map(([column], index) => `${columnMap[column]} = $${index + 1}`);
+    const params = requested.map(([, value]) => value);
+    params.push(req.params.companyId);
+    const result = await queryOne(
+      `UPDATE public.company_security_settings SET ${updateSql.join(', ')}, updated_at = NOW()
+       WHERE company_id = $${params.length} AND company_id IN (
+         SELECT id FROM public.companies WHERE domain != 'platform'
+       ) RETURNING company_id`,
+      params
+    );
+    if (!result) {
+      res.status(404).json({ error: 'Company not found.' });
+      return;
+    }
+    res.json({ message: 'Company security settings updated.' });
+  } catch (error) {
+    console.error('Failed to update company security settings:', error);
+    res.status(500).json({ error: 'Failed to update company security settings' });
   }
 });
 

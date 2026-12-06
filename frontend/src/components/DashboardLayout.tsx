@@ -45,6 +45,7 @@ const platformNavItems: NavItem[] = [
   { href: 'super-admin/email-templates', label: 'Email Templates', icon: Mail, section: 'Administration' },
   { href: 'super-admin/roles', label: 'Roles', icon: ShieldCheck, section: 'Administration' },
   { href: 'super-admin/departments-teams', label: 'Departments & Teams', icon: Network, section: 'Administration' },
+  { href: 'super-admin/system-settings', label: 'System Settings', icon: Settings, section: 'Administration' },
   { href: 'super-admin/employees', label: 'Employees', icon: Users },
   { href: 'super-admin/interns', label: 'Interns', icon: Users },
   { href: 'super-admin/analytics', label: 'Analytics', icon: BarChart3 },
@@ -84,6 +85,12 @@ export function DashboardLayout({ domain, children }: { domain: string; children
     }
   }, [ready, router, user, company, domain]);
 
+  useEffect(() => {
+    if (ready && user?.mustChangePassword && pathname !== `/${domain}/change-password`) {
+      router.replace(`/${domain}/change-password`);
+    }
+  }, [ready, user?.mustChangePassword, pathname, router, domain]);
+
   if (isLoading || !ready || !user || !company || company.domain !== domain) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
@@ -100,6 +107,10 @@ export function DashboardLayout({ domain, children }: { domain: string; children
   const userLevel = ROLE_LEVEL[user.role] || 0;
   const navItems = user.role === 'PLATFORM_ADMIN' ? platformNavItems : tenantNavItems;
   const primaryColor = company.branding?.primaryColor || '#2563eb';
+  const isDashboardPage = pathname === `/${domain}/dashboard` || pathname === `/${domain}/super-admin`;
+  const notificationsHref = user.role === 'PLATFORM_ADMIN'
+    ? `/${domain}/super-admin/notifications`
+    : `/${domain}/notifications`;
 
   const handleLogout = () => {
     logout();
@@ -107,7 +118,7 @@ export function DashboardLayout({ domain, children }: { domain: string; children
   };
 
   return (
-    <div className="h-screen overflow-hidden bg-slate-50/70 lg:flex">
+    <div className="h-screen overflow-hidden bg-[#f7f5fb] lg:flex">
       <aside className={clsx('fixed inset-y-0 left-0 z-30 h-screen w-72 overflow-hidden border-r border-slate-200 bg-white shadow-sm transition-transform duration-200 lg:static lg:translate-x-0 lg:h-screen', mobileOpen ? 'translate-x-0' : '-translate-x-full')}>
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between border-b border-slate-200 p-5">
@@ -163,7 +174,7 @@ export function DashboardLayout({ domain, children }: { domain: string; children
                         'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition',
                         active ? 'text-white' : 'text-slate-600 hover:bg-slate-100'
                       )}
-                      style={active ? { backgroundColor: primaryColor } : undefined}
+                      style={active ? { backgroundImage: 'linear-gradient(110deg, #5db6e5, #9b1cf3)' } : undefined}
                       onClick={() => setMobileOpen(false)}
                     >
                       <Icon className="h-4 w-4" />
@@ -190,21 +201,22 @@ export function DashboardLayout({ domain, children }: { domain: string; children
                 <Menu className="h-5 w-5" />
               </button>
               <div>
-                <h1 className="text-lg font-semibold text-slate-900">Welcome, {user.firstName}</h1>
+                <h1 className="text-lg font-semibold text-slate-900">{isDashboardPage ? `Hi ${user.firstName}!` : `Welcome, ${user.firstName}`}</h1>
+                {isDashboardPage && <p className="text-sm text-slate-500">Here is your overview for today</p>}
                 {user.internId && <p className="text-sm text-slate-500">{user.internId}</p>}
               </div>
             </div>
             <div className="flex items-center gap-3">
-              <button className="rounded-full border border-slate-200 p-2 text-slate-500 hover:bg-slate-100">
+              <Link href={notificationsHref} aria-label="Open notifications" className="rounded-full border border-slate-200 p-2 text-slate-500 hover:bg-slate-100">
                 <Bell className="h-5 w-5" />
-              </button>
+              </Link>
               <Link href={`/${domain}/profile`} aria-label="Open my profile" className="flex h-9 w-9 items-center justify-center rounded-full text-sm font-semibold text-white" style={{ backgroundColor: primaryColor }}>
                 {user.firstName[0]}{user.lastName[0]}
               </Link>
             </div>
           </div>
         </header>
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">{children}</div>
+        <div className="flex-1 overflow-y-auto bg-[#f7f5fb] p-4 sm:p-6 lg:p-8">{children}</div>
       </main>
     </div>
   );

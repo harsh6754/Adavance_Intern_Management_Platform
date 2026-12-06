@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api, LoginResponse } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useLoginSecurity } from '@/lib/use-login-security';
+import { CaptchaWidget } from '@/components/CaptchaWidget';
 import { formatCurrentYear } from '@/lib/date-format';
 import {
   ArrowRight,
@@ -20,6 +22,7 @@ import {
 export default function LoginPage() {
   const router = useRouter();
   const { login } = useAuth();
+  const { config: securityConfig, captchaToken, setCaptchaToken, captchaResetKey, resetCaptcha, loading: securityLoading } = useLoginSecurity('company');
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -33,11 +36,14 @@ export default function LoginPage() {
     try {
       const data = await api<LoginResponse>('/auth/login', {
         method: 'POST',
-        body: { loginId, password },
+        body: { loginId, password, captchaToken },
       });
       login(data.token, data.user, data.company);
-      router.push(`/${data.company.domain}/dashboard`);
+      router.replace(data.user.mustChangePassword
+        ? `/${data.company.domain}/change-password`
+        : `/${data.company.domain}/dashboard`);
     } catch (err) {
+      resetCaptcha();
       setError(err instanceof Error ? err.message : 'Login failed. Please check your credentials.');
     } finally {
       setLoading(false);
@@ -132,6 +138,10 @@ export default function LoginPage() {
               />
             </div>
 
+            {securityConfig?.captchaEnabled && (
+              <CaptchaWidget resetKey={captchaResetKey} onToken={setCaptchaToken} />
+            )}
+
             <div className="form-group">
               <div className="form-group-footer">
                 <label htmlFor="password">Password</label>
@@ -159,7 +169,7 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <button type="submit" className="login-submit-btn" disabled={loading}>
+            <button type="submit" className="login-submit-btn" disabled={loading || securityLoading}>
               {loading ? (
                 <>
                   <span className="login-spinner" aria-hidden="true" />

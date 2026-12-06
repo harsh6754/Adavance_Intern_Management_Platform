@@ -73,7 +73,7 @@ function placementRequirements(role: string, hierarchy: RoleHierarchyEntry[]) {
   return {
     department: entry?.departmentRequired ?? false,
     team: entry?.teamRequired ?? false,
-    reportsTo: entry?.reportsToRequired ?? false,
+    reportsTo: false,
   };
 }
 

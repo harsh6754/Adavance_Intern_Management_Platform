@@ -6,17 +6,82 @@ import { comparePassword } from '../utils/password';
 import { Company, JwtPayload } from '../types';
 import { getOrSetRedisJson } from '../redis';
 import { trackLogin } from '../services/loginAnalytics';
+import {
+  createCaptchaChallenge,
+  ensureSecuritySettingsTables,
+  getCompanySecuritySettings,
+  verifyCaptchaToken,
+} from '../services/securitySettings';
 
 const router = Router();
 
 const loginSchema = Joi.object({
   loginId: Joi.string().required(),
   password: Joi.string().required(),
+  captchaToken: Joi.string().allow('').optional(),
 });
 
 const adminLoginSchema = Joi.object({
   loginId: Joi.string().required(),
   password: Joi.string().required(),
+  captchaToken: Joi.string().allow('').optional(),
+});
+
+async function checkCaptcha(companyId: string, token: string | undefined, clientIp: string, res: Response): Promise<boolean> {
+  const settings = await getCompanySecuritySettings(companyId);
+  if (!settings?.captcha_enabled) return true;
+  if (!await verifyCaptchaToken(token || '', clientIp)) {
+    res.status(400).json({ error: 'Solve the CAPTCHA challenge and try again. A new challenge may be required.' });
+    return false;
+  }
+  return true;
+}
+
+router.get('/security-config', async (req: Request, res: Response) => {
+  try {
+    await ensureSecuritySettingsTables();
+    const scope = req.query.scope === 'platform' ? 'platform' : 'company';
+    const row = scope === 'platform'
+      ? await queryOne<{ captcha_enabled: boolean }>(
+        `SELECT setting.captcha_enabled FROM public.companies company
+         JOIN public.company_security_settings setting ON setting.company_id = company.id
+         WHERE company.domain = 'platform'`
+      )
+      : await queryOne<{ captcha_enabled: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM public.companies company
+           JOIN public.company_security_settings setting ON setting.company_id = company.id
+           WHERE company.status = 'ACTIVE' AND company.domain != 'platform' AND setting.captcha_enabled = TRUE
+         ) AS captcha_enabled`
+      );
+    res.json({
+      captchaEnabled: row?.captcha_enabled === true,
+    });
+  } catch (error) {
+    console.error('Failed to load login security configuration:', error);
+    res.status(500).json({ error: 'Failed to load login security configuration' });
+  }
+});
+
+router.get('/captcha-challenge', async (req: Request, res: Response) => {
+  try {
+    await ensureSecuritySettingsTables();
+    const enabled = await queryOne<{ captcha_enabled: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM public.company_security_settings WHERE captcha_enabled = TRUE
+       ) AS captcha_enabled`
+    );
+    if (!enabled?.captcha_enabled) {
+      res.status(404).json({ error: 'CAPTCHA is not enabled.' });
+      return;
+    }
+    const challenge = await createCaptchaChallenge(req.ip || 'unknown');
+    res.set('Cache-Control', 'no-store');
+    res.json(challenge);
+  } catch (error) {
+    console.error('Failed to generate CAPTCHA challenge:', error);
+    res.status(500).json({ error: 'Failed to generate CAPTCHA challenge' });
+  }
 });
 
 const defaultCompanyAdminPermissions = [
@@ -82,6 +147,8 @@ router.post('/admin-login', async (req: Request, res: Response) => {
       return;
     }
 
+    if (!await checkCaptcha(company.id, value.captchaToken, req.ip || 'unknown', res)) return;
+
     const schema = company.schema_name;
     await ensureTenantUserPermissions(schema);
 
@@ -109,6 +176,8 @@ router.post('/admin-login', async (req: Request, res: Response) => {
       email: typeof user.email === 'string' ? user.email : null,
     }, company.id);
 
+    const securitySettings = await getCompanySecuritySettings(company.id);
+    const mustChangePassword = Boolean(user.must_change_password && securitySettings?.first_login_password_change_enabled);
     const payload: JwtPayload = {
       userId: user.id as string,
       companyId: company.id,
@@ -119,6 +188,7 @@ router.post('/admin-login', async (req: Request, res: Response) => {
       sessionId: loginSessionId || undefined,
       email: user.email as string | undefined,
       permissions: (user.permissions as string[] | null) ?? [],
+      passwordChangeRequired: mustChangePassword,
     };
 
     const token = jwt.sign(payload, process.env.JWT_SECRET || 'dev-secret', {
@@ -134,7 +204,7 @@ router.post('/admin-login', async (req: Request, res: Response) => {
         lastName: user.last_name,
         role: 'PLATFORM_ADMIN',
         employeeId: user.employee_id,
-        mustChangePassword: user.must_change_password,
+        mustChangePassword,
         permissions: (user.permissions as string[] | null) ?? [],
       },
       company: {
@@ -209,6 +279,8 @@ router.post('/login', async (req: Request, res: Response) => {
       return;
     }
 
+    if (!await checkCaptcha(company.id, value.captchaToken, req.ip || 'unknown', res)) return;
+
     const valid = await comparePassword(password, user.password_hash as string);
     if (!valid) {
       res.status(401).json({ error: 'Invalid credentials' });
@@ -239,6 +311,8 @@ router.post('/login', async (req: Request, res: Response) => {
       }
     }
 
+    const securitySettings = await getCompanySecuritySettings(company.id);
+    const mustChangePassword = Boolean(user.must_change_password && securitySettings?.first_login_password_change_enabled);
     const payload: JwtPayload = {
       userId: user.id as string,
       companyId: company.id,
@@ -250,6 +324,7 @@ router.post('/login', async (req: Request, res: Response) => {
       email: user.email as string | undefined,
       internId: user.intern_id as string | undefined,
       permissions: (user.permissions as string[] | null) ?? [],
+      passwordChangeRequired: mustChangePassword,
     };
 
     const token = jwt.sign(payload, process.env.JWT_SECRET || 'dev-secret', {
@@ -266,7 +341,7 @@ router.post('/login', async (req: Request, res: Response) => {
         role: normalizedRole,
         employeeId: user.employee_id,
         internId: user.intern_id,
-        mustChangePassword: user.must_change_password,
+        mustChangePassword,
         permissions: (user.permissions as string[] | null) ?? [],
       },
       company: {

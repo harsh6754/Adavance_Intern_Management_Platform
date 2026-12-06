@@ -30,6 +30,7 @@ export interface JwtPayload {
   internId?: string;
   permissions?: string[];
   sessionId?: string;
+  passwordChangeRequired?: boolean;
 }
 
 export interface Company {

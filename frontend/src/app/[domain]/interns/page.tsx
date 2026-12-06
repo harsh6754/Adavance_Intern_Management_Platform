@@ -52,7 +52,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
   const [teams, setTeams] = useState<Team[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
-  const [placementRequirements, setPlacementRequirements] = useState({ department: true, team: true, reportsTo: true });
+  const [placementRequirements, setPlacementRequirements] = useState({ department: true, team: true, reportsTo: false });
   const [showForm, setShowForm] = useState(false);
   const [credentials, setCredentials] = useState<{ internId: string; temporaryPassword: string; portalUrl: string; emailSent: boolean } | null>(null);
   const [form, setForm] = useState({ email: '', firstName: '', lastName: '', teamId: '', departmentId: '', internshipCycle: currentInternshipCycle(), reportsToUserId: '' });
@@ -93,7 +93,7 @@ export default function InternsPage({ params }: { params: { domain: string } }) 
       setPlacementRequirements({
         department: internRole?.departmentRequired ?? true,
         team: internRole?.teamRequired ?? true,
-        reportsTo: internRole?.reportsToRequired ?? true,
+        reportsTo: false,
       });
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load intern directory.');

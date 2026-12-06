@@ -5,11 +5,12 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { DashboardBarChart, DashboardLineChart, DashboardPieChart } from '@/components/ChartWidgets';
-import { SAPage, SAPageHeader, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton } from '@/components/SuperAdminShell';
+import { SAPage, SAStatCard, SACard, SAAlert, SABadge, SAEmpty, SASkeleton } from '@/components/SuperAdminShell';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { confirmAction } from '@/lib/swal';
+import { formatDateTime } from '@/lib/date-format';
 import {
-  Building2, Users, GraduationCap, TrendingUp, Clock, ShieldCheck,
+  Bell, Building2, Users, GraduationCap, TrendingUp, Clock, ShieldCheck,
   CheckCircle2, XCircle, PauseCircle, ArrowRight, Wrench,
 } from 'lucide-react';
 
@@ -30,6 +31,14 @@ interface DashData {
   pendingCompanies: PendingCo[];
   recentCompanies: (PendingCo & { employeeCount: number; internCount: number })[];
 }
+interface PlatformNotice {
+  company: string;
+  domain: string;
+  status: string;
+  message: string;
+  action: string;
+  timestamp: string;
+}
 
 const CHART_OPTS = {
   responsive: true,
@@ -45,6 +54,9 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionMsg, setActionMsg] = useState('');
+  const [notices, setNotices] = useState<PlatformNotice[]>([]);
+  const [noticesLoading, setNoticesLoading] = useState(true);
+  const [noticesError, setNoticesError] = useState('');
 
   useEffect(() => {
     if (authLoading) return;
@@ -78,6 +90,24 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
       ignore = true;
     };
   }, [authLoading, user?.role, params.domain, router, api]);
+
+  useEffect(() => {
+    if (authLoading || user?.role !== 'PLATFORM_ADMIN') return;
+    let ignore = false;
+    setNoticesLoading(true);
+    setNoticesError('');
+    api.get<{ notifications: PlatformNotice[] }>('/platform/notifications')
+      .then((payload) => {
+        if (!ignore) setNotices(payload.notifications ?? []);
+      })
+      .catch((requestError) => {
+        if (!ignore) setNoticesError(requestError instanceof Error ? requestError.message : 'Platform updates could not be loaded.');
+      })
+      .finally(() => {
+        if (!ignore) setNoticesLoading(false);
+      });
+    return () => { ignore = true; };
+  }, [authLoading, user?.role, api]);
 
   const updateStatus = async (domain: string, status: string) => {
     try {
@@ -119,8 +149,17 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
   return (
     <DashboardLayout domain={params.domain}>
       <SAPage>
-        <SAPageHeader icon={<ShieldCheck size={18} />} iconColor="blue"
-          title="Platform Dashboard" subtitle="Monitor company growth, approvals, and platform health in real time." />
+        <div className="relative mb-5 flex flex-col justify-between gap-5 overflow-hidden rounded-3xl bg-gradient-to-r from-sky-500 via-violet-600 to-fuchsia-600 px-6 py-6 text-white shadow-lg sm:px-8 md:flex-row md:items-center">
+          <div className="pointer-events-none absolute -right-10 -top-20 h-64 w-64 rounded-full bg-white/10 blur-3xl" />
+          <div className="relative">
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-white/75">Platform administration</p>
+            <h1 className="mt-1 text-2xl font-bold sm:text-3xl">Hi {user?.firstName || 'Admin'}!</h1>
+            <p className="mt-1 text-sm text-white/80">Your platform overview, company approvals, and system health for today.</p>
+          </div>
+          <Link href={`/${params.domain}/super-admin/companies`} className="relative inline-flex items-center gap-2 self-start rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-violet-800 transition hover:bg-violet-50 md:self-center">
+            <Building2 size={16} />Manage companies
+          </Link>
+        </div>
 
         <div className="mb-5 flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-50 text-amber-800"><Wrench size={17} /></span><div><p className="text-sm font-semibold text-slate-900">Platform maintenance</p><p className="mt-1 text-xs text-slate-500">Schedule service notices across all application portals.</p></div></div>
@@ -165,7 +204,7 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
 
                 <SACard title="Company Status Distribution">
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem', alignItems: 'center' }}>
-                    {statusChart && (data.companyRegistrationTrend ?? []).length > 0 ? <DashboardPieChart data={statusChart} options={{ plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }} /> : <SAEmpty icon={<Building2 size={20} />} title="No company status data" sub="No company statuses are stored yet." />}
+                    {statusChart && t?.totalCompanies ? <DashboardPieChart data={statusChart} options={{ plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }} /> : <SAEmpty icon={<Building2 size={20} />} title="No company status data" sub="No company statuses are stored yet." />}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                       {[
                         { label: 'Active',    val: t?.activeCompanies,    color: '#22c55e' },
@@ -270,6 +309,31 @@ export default function SuperAdminDashboard({ params }: { params: { domain: stri
               </tbody>
             </table>
           </div>
+        </SACard>
+
+        <SACard title="Noticeboard" subtitle="Recent platform announcements and company activity">
+          {noticesError && <SAAlert type="error">{noticesError}</SAAlert>}
+          {noticesLoading ? (
+            <SASkeleton rows={3} />
+          ) : notices.length ? (
+            <div className="divide-y divide-slate-100">
+              {notices.slice(0, 5).map((notice, index) => (
+                <div key={`${notice.domain}-${notice.timestamp}-${index}`} className="flex items-start gap-3 py-4 first:pt-0 last:pb-0">
+                  <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-50 text-violet-800"><Bell size={16} /></span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-semibold text-slate-900">{notice.action}</p>
+                      <span className="text-xs text-slate-500">{formatDateTime(notice.timestamp)}</span>
+                    </div>
+                    <p className="mt-1 text-sm text-slate-600">{notice.message}</p>
+                    <p className="mt-1 text-xs text-slate-500">{notice.company} · {notice.domain}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <SAEmpty icon={<Bell size={20} />} title="No updates to show" sub="Platform announcements and company activity will appear here." />
+          )}
         </SACard>
       </SAPage>
     </DashboardLayout>

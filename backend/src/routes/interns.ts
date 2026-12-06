@@ -161,13 +161,11 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
     const internRole = hierarchy.roles.find((entry) => entry.name === 'INTERN');
     const departmentRequired = internRole?.departmentRequired ?? true;
     const teamRequired = internRole?.teamRequired ?? true;
-    const reportsToRequired = internRole?.reportsToRequired ?? true;
     if (
       (departmentRequired && !value.departmentId)
       || (teamRequired && !value.teamId)
-      || (reportsToRequired && !reportsToUserId)
     ) {
-      res.status(400).json({ error: 'Department, team, and reporting line must meet the configured intern hierarchy requirements.' });
+      res.status(400).json({ error: 'Department and team must meet the configured intern hierarchy requirements.' });
       return;
     }
 
@@ -195,10 +193,6 @@ router.post('/:domain/interns', requirePolicy('manageInterns'), async (req: Requ
     const supervisorLevel = supervisor
       ? hierarchy.roles.find((entry) => entry.name === supervisor.role.toUpperCase().replace(/[ -]/g, '_'))?.level ?? null
       : null;
-    if (reportsToRequired && !supervisor) {
-      res.status(400).json({ error: "Select a direct manager for this intern as required by the company's hierarchy." });
-      return;
-    }
     if (supervisor && (['PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(supervisor.role.toUpperCase()) || internLevel === null || supervisorLevel === null || supervisorLevel <= internLevel)) {
       res.status(400).json({ error: "Select an active employee with a more senior role as the intern's direct manager." });
       return;

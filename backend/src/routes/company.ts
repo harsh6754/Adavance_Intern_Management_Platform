@@ -6,6 +6,7 @@ import {
   queryOne,
   withTransaction,
   tenantTable,
+  ensureTenantLeaveTables,
   ensureTenantUserPermissions,
   ensureCompanyVerificationTables,
 } from '../db';
@@ -35,6 +36,9 @@ import {
   DocumentVerificationAgentError,
   scanCompanyDocumentWithGemini,
 } from '../services/documentVerificationAgent';
+import {
+  getCompanySecuritySettings,
+} from '../services/securitySettings';
 
 const router = Router();
 
@@ -345,6 +349,7 @@ router.post('/register', async (req: Request, res: Response) => {
         companyCode,
       ]);
       await ensureTenantUserPermissions(schemaName, client);
+      await ensureTenantLeaveTables(schemaName, client);
 
       let userResult;
       try {
@@ -1730,6 +1735,85 @@ router.patch(
     } catch (err) {
       console.error(err);
       res.status(500).json({ error: 'Failed to update branding' });
+    }
+  }
+);
+
+router.get(
+  '/:domain/security-settings',
+  authenticate,
+  resolveTenant,
+  requireSameTenant,
+  async (req: Request, res: Response) => {
+    try {
+      if (!['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR', 'COMPANY_ADMIN'].includes(req.user?.role?.toUpperCase() || '')) {
+        res.status(403).json({ error: 'Company administrator access required.' });
+        return;
+      }
+      const settings = await getCompanySecuritySettings(req.user!.companyId);
+      if (!settings) {
+        res.status(404).json({ error: 'Company security settings not found.' });
+        return;
+      }
+      res.json({
+        firstLoginPasswordChangeEnabled: settings.first_login_password_change_enabled,
+        captchaEnabled: settings.captcha_enabled,
+        canManageFirstLoginPasswordChange: settings.allow_company_password_change_setting,
+        canManageCaptcha: settings.allow_company_captcha_setting,
+      });
+    } catch (error) {
+      console.error('Failed to load company security settings:', error);
+      res.status(500).json({ error: 'Failed to load company security settings' });
+    }
+  }
+);
+
+router.patch(
+  '/:domain/security-settings',
+  authenticate,
+  resolveTenant,
+  requireSameTenant,
+  async (req: Request, res: Response) => {
+    try {
+      if (!['SUPER_ADMIN', 'PRIMARY_ADMIN', 'DIRECTOR', 'COMPANY_ADMIN'].includes(req.user?.role?.toUpperCase() || '')) {
+        res.status(403).json({ error: 'Company administrator access required.' });
+        return;
+      }
+      const settings = await getCompanySecuritySettings(req.user!.companyId);
+      if (!settings) {
+        res.status(404).json({ error: 'Company security settings not found.' });
+        return;
+      }
+      const { firstLoginPasswordChangeEnabled, captchaEnabled } = req.body || {};
+      if (firstLoginPasswordChangeEnabled !== undefined && typeof firstLoginPasswordChangeEnabled !== 'boolean') {
+        res.status(400).json({ error: 'firstLoginPasswordChangeEnabled must be a boolean.' });
+        return;
+      }
+      if (captchaEnabled !== undefined && typeof captchaEnabled !== 'boolean') {
+        res.status(400).json({ error: 'captchaEnabled must be a boolean.' });
+        return;
+      }
+      if (firstLoginPasswordChangeEnabled !== undefined && !settings.allow_company_password_change_setting) {
+        res.status(403).json({ error: 'The Platform Admin has not granted permission to manage this setting.' });
+        return;
+      }
+      if (captchaEnabled !== undefined && !settings.allow_company_captcha_setting) {
+        res.status(403).json({ error: 'The Platform Admin has not granted permission to manage this setting.' });
+        return;
+      }
+      const updated = await queryOne(
+        `UPDATE public.company_security_settings SET
+           first_login_password_change_enabled = COALESCE($1, first_login_password_change_enabled),
+           captcha_enabled = COALESCE($2, captcha_enabled), updated_at = NOW()
+         WHERE company_id = $3
+         RETURNING first_login_password_change_enabled AS "firstLoginPasswordChangeEnabled",
+                   captcha_enabled AS "captchaEnabled"`,
+        [firstLoginPasswordChangeEnabled ?? null, captchaEnabled ?? null, req.user!.companyId]
+      );
+      res.json(updated);
+    } catch (error) {
+      console.error('Failed to update company security settings:', error);
+      res.status(500).json({ error: 'Failed to update company security settings' });
     }
   }
 );

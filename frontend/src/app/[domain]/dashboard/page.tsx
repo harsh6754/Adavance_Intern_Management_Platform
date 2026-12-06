@@ -4,10 +4,11 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowDownToLine, ArrowUpRight, Award, Building2, CalendarClock, CirclePlus,
-  CheckCircle2, CircleAlert, ClipboardList, Clock3, RefreshCw, Users,
+  Bell, CheckCircle2, CircleAlert, ClipboardList, Clock3, RefreshCw, Users,
   UserRound, Video,
 } from 'lucide-react';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import { DashboardSchedule, DashboardScheduleItem } from '@/components/DashboardSchedule';
 import { DashboardBarChart, DashboardDoughnutChart } from '@/components/ChartWidgets';
 import { useAuth, useApi } from '@/lib/auth-context';
 import { DashboardAnalytics } from '@/lib/api';
@@ -42,6 +43,23 @@ interface InternCertificateSummary {
   issued_at?: string | null;
 }
 
+interface DashboardNotification {
+  id: string;
+  title: string;
+  message: string | null;
+  type: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+interface PersonalSession {
+  id: string;
+  title: string;
+  startTime: string;
+  durationMinutes?: number;
+  hostName?: string;
+}
+
 function MetricLink({
   label, value, note, href, icon: Icon, tone,
 }: {
@@ -71,6 +89,41 @@ function MetricLink({
   );
 }
 
+function NoticeboardCard({
+  domain, notifications, loading, error,
+}: {
+  domain: string;
+  notifications: DashboardNotification[];
+  loading: boolean;
+  error?: string;
+}) {
+  return (
+    <div className="card overflow-hidden p-0">
+      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+        <div><h3 className="font-semibold text-slate-900">Noticeboard</h3><p className="mt-1 text-sm text-slate-500">Recent company and platform updates for you.</p></div>
+        <Link href={`/${domain}/notifications`} className="inline-flex items-center gap-1 text-sm font-semibold text-violet-800 hover:text-violet-950">All updates <ArrowUpRight className="h-4 w-4" /></Link>
+      </div>
+      {error && <p role="alert" className="mx-5 mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800 sm:mx-6">{error}</p>}
+      {notifications.length ? (
+        <div className="divide-y divide-slate-100">
+          {notifications.slice(0, 5).map((notification) => (
+            <div key={notification.id} className="flex gap-3 px-5 py-4 sm:px-6">
+              <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-50 text-violet-800"><Bell className="h-4 w-4" /></span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-900">{notification.title}</p>
+                  <span className="text-xs text-slate-500">{formatDate(notification.created_at)}</span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-sm text-slate-600">{notification.message || 'No additional details.'}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : <p className="px-6 py-10 text-center text-sm text-slate-500">{loading ? 'Loading updates…' : 'No updates to show right now.'}</p>}
+    </div>
+  );
+}
+
 export default function DashboardPage({ params }: { params: { domain: string } }) {
   const { user, company } = useAuth();
   const apiClient = useApi();
@@ -82,7 +135,22 @@ export default function DashboardPage({ params }: { params: { domain: string } }
   const [internAttendance, setInternAttendance] = useState<InternAttendanceSummary | null>(null);
   const [internCertificates, setInternCertificates] = useState<InternCertificateSummary[]>([]);
   const [internDataLoading, setInternDataLoading] = useState(false);
+  const [noticeboardLoading, setNoticeboardLoading] = useState(false);
+  const [noticeboardError, setNoticeboardError] = useState('');
+  const [personalSessions, setPersonalSessions] = useState<PersonalSession[]>([]);
+  const [personalScheduleError, setPersonalScheduleError] = useState('');
   const isIntern = user?.role === 'INTERN';
+  const canViewCompanyOverview = ['MANAGER', 'DIRECTOR', 'PRIMARY_ADMIN', 'SUPER_ADMIN', 'COMPANY_ADMIN', 'PLATFORM_ADMIN'].includes(user?.role || '')
+    || Boolean(user?.permissions?.includes('VIEW_REPORTS'));
+  const isPersonalWorkspace = isIntern || !canViewCompanyOverview;
+  const canAccessSessions = isIntern
+    || ['TEAM_LEAD', 'MANAGER', 'DIRECTOR', 'PRIMARY_ADMIN', 'SUPER_ADMIN'].includes(user?.role || '')
+    || Boolean(user?.permissions?.some((permission) => [
+      'VIEW_ONLINE_SESSION', 'CONDUCT_ONLINE_SESSION', 'CREATE_ONLINE_SESSION',
+      'SCHEDULE_ONLINE_SESSION', 'EDIT_ONLINE_SESSION', 'CANCEL_ONLINE_SESSION',
+      'START_ONLINE_SESSION', 'JOIN_ONLINE_SESSION', 'MANAGE_ONLINE_SESSION_PARTICIPANTS',
+    ].includes(permission)));
+  const [personalNotifications, setPersonalNotifications] = useState<DashboardNotification[]>([]);
   const companyName = company?.name || params.domain;
 
   const refreshData = useCallback(async () => {
@@ -104,26 +172,63 @@ export default function DashboardPage({ params }: { params: { domain: string } }
   }, [isIntern, refreshData]);
 
   useEffect(() => {
-    if (!isIntern) return;
+    if (!user || !isPersonalWorkspace) return;
     let active = true;
     setInternDataLoading(true);
+    setNoticeboardError('');
+    setPersonalScheduleError('');
     Promise.allSettled([
-      apiClient.get<InternTaskSummary[]>(`/${params.domain}/tasks`),
+      isIntern
+        ? apiClient.get<InternTaskSummary[]>(`/${params.domain}/tasks`)
+        : Promise.resolve([] as InternTaskSummary[]),
       apiClient.get<InternAttendanceSummary>(`/${params.domain}/attendance`),
-      apiClient.get<InternCertificateSummary[]>(`/${params.domain}/certificates`),
-    ]).then(([taskResult, attendanceResult, certificateResult]) => {
+      isIntern
+        ? apiClient.get<InternCertificateSummary[]>(`/${params.domain}/certificates`)
+        : Promise.resolve([] as InternCertificateSummary[]),
+      apiClient.get<DashboardNotification[]>(`/${params.domain}/notifications`),
+      canAccessSessions
+        ? apiClient.get<PersonalSession[]>(isIntern ? `/${params.domain}/sessions/me` : `/${params.domain}/sessions`)
+        : Promise.resolve([] as PersonalSession[]),
+    ]).then(([taskResult, attendanceResult, certificateResult, notificationResult, sessionsResult]) => {
       if (!active) return;
       if (taskResult.status === 'fulfilled') setInternTasks(taskResult.value);
       if (attendanceResult.status === 'fulfilled') setInternAttendance(attendanceResult.value);
       if (certificateResult.status === 'fulfilled') setInternCertificates(certificateResult.value);
-      if ([taskResult, attendanceResult, certificateResult].every((result) => result.status === 'rejected')) {
-        setError('Your intern dashboard could not be loaded. Please refresh and try again.');
+      if (notificationResult.status === 'fulfilled') setPersonalNotifications(notificationResult.value);
+      else setNoticeboardError(notificationResult.reason instanceof Error ? notificationResult.reason.message : 'Company updates could not be loaded.');
+      if (sessionsResult.status === 'fulfilled') setPersonalSessions(sessionsResult.value);
+      else setPersonalScheduleError(sessionsResult.reason instanceof Error ? sessionsResult.reason.message : 'Your schedule could not be loaded.');
+      const requiredResults = isIntern
+        ? [taskResult, attendanceResult, certificateResult, notificationResult]
+        : [attendanceResult, notificationResult];
+      if (requiredResults.every((result) => result.status === 'rejected')) {
+        setError(isIntern
+          ? 'Your intern dashboard could not be loaded. Please refresh and try again.'
+          : 'Your employee dashboard could not be loaded. Please refresh and try again.');
       }
     }).finally(() => {
       if (active) setInternDataLoading(false);
     });
     return () => { active = false; };
-  }, [apiClient, isIntern, params.domain]);
+  }, [apiClient, canAccessSessions, isIntern, isPersonalWorkspace, params.domain, user]);
+
+  useEffect(() => {
+    if (!user || isPersonalWorkspace) return;
+    let active = true;
+    setNoticeboardLoading(true);
+    setNoticeboardError('');
+    apiClient.get<DashboardNotification[]>(`/${params.domain}/notifications`)
+      .then((notifications) => {
+        if (active) setPersonalNotifications(notifications);
+      })
+      .catch((requestError) => {
+        if (active) setNoticeboardError(requestError instanceof Error ? requestError.message : 'Company updates could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setNoticeboardLoading(false);
+      });
+    return () => { active = false; };
+  }, [apiClient, isPersonalWorkspace, params.domain, user]);
 
   const downloadReport = () => {
     if (!analytics) return;
@@ -165,10 +270,12 @@ export default function DashboardPage({ params }: { params: { domain: string } }
 
   const chartData = analytics ? {
     labels: analytics.departmentBreakdown.map((department) => department.name),
-    datasets: [
-      { label: 'Employees', data: analytics.departmentBreakdown.map((department) => department.employee_count), backgroundColor: '#0f766e' },
-      { label: 'Interns', data: analytics.departmentBreakdown.map((department) => department.intern_count), backgroundColor: '#3b82f6' },
-    ],
+    datasets: [{
+      label: 'Workforce',
+      data: analytics.departmentBreakdown.map((department) => department.employee_count + department.intern_count),
+      backgroundColor: ['#38bdf8', '#8b5cf6', '#d946ef', '#34d399', '#fbbf24', '#fb7185'],
+      borderWidth: 0,
+    }],
   } : null;
 
   const taskChartData = analytics ? {
@@ -179,6 +286,19 @@ export default function DashboardPage({ params }: { params: { domain: string } }
       borderWidth: 0,
     }],
   } : null;
+
+  const personalScheduleItems: DashboardScheduleItem[] = personalSessions.map((session) => ({
+    id: session.id,
+    title: session.title,
+    startTime: session.startTime,
+    detail: session.hostName ? `Hosted by ${session.hostName}` : 'Company session',
+  }));
+  const companyScheduleItems: DashboardScheduleItem[] = (analytics?.upcomingSessionList || []).map((session) => ({
+    id: session.id,
+    title: session.title,
+    startTime: session.start_time,
+    detail: `${session.duration_minutes} min${session.host_name ? ` · ${session.host_name}` : ''}`,
+  }));
 
   const attendancePopulation = (analytics?.employees.active || 0) + (analytics?.interns.active || 0);
   const attendanceRate = attendancePopulation ? Math.round((analytics!.attendance.presentToday / attendancePopulation) * 100) : 0;
@@ -197,44 +317,39 @@ export default function DashboardPage({ params }: { params: { domain: string } }
   return (
     <DashboardLayout domain={params.domain}>
       <div className="space-y-6">
-        <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 md:flex-row md:items-end md:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-700">{companyName} · {params.domain}</p>
-            <h2 className="mt-1 text-2xl font-bold text-slate-950">{isIntern ? 'My internship' : 'Company overview'}</h2>
-            <p className="mt-1 text-sm text-slate-500">{isIntern ? 'A clear view of your progress and what’s next.' : 'Workforce, operations, and items that need attention.'}</p>
+        <header className="relative flex flex-col justify-between gap-5 overflow-hidden rounded-3xl bg-gradient-to-r from-sky-500 via-violet-600 to-fuchsia-600 px-6 py-6 text-white shadow-lg sm:px-8 md:flex-row md:items-center">
+          <div className="pointer-events-none absolute -right-10 -top-20 h-64 w-64 rounded-full bg-white/10 blur-3xl" />
+          <div className="relative">
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-white/75">{companyName} · {params.domain}</p>
+            <h2 className="mt-1 text-2xl font-bold sm:text-3xl">{greeting}, {user?.firstName || 'there'}.</h2>
+            <p className="mt-1 text-sm text-white/80">
+              {isIntern ? 'Your internship progress, attendance, and next priorities.' : isPersonalWorkspace ? 'Your check-in, company updates, and everyday tools.' : 'Your company workforce, operations, and items that need attention.'}
+            </p>
           </div>
-          {!isIntern && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="mr-2 text-xs text-slate-500">
-                {lastUpdated ? `Updated ${formatTime(lastUpdated.toISOString())}` : 'Live company data'}
-              </span>
-              <button type="button" onClick={() => void refreshData()} disabled={isLoading} className="btn-secondary inline-flex items-center gap-2">
-                <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh
-              </button>
-              <button type="button" onClick={downloadReport} disabled={!analytics} className="btn-primary inline-flex items-center gap-2">
-                <ArrowDownToLine className="h-4 w-4" />Download CSV
-              </button>
-            </div>
-          )}
+          <div className="relative flex flex-wrap items-center gap-2">
+            {isPersonalWorkspace ? (
+              <div className="rounded-2xl border border-white/20 bg-white/10 px-4 py-2.5 backdrop-blur">
+                <p className="text-xs font-medium uppercase tracking-wider text-white/70">{isIntern ? 'Intern ID' : 'Employee ID'}</p>
+                <p className="mt-0.5 text-sm font-semibold">{isIntern ? user?.internId || 'Pending assignment' : user?.employeeId || 'Employee workspace'}</p>
+              </div>
+            ) : (
+              <>
+                <span className="mr-2 text-xs text-white/75">
+                  {lastUpdated ? `Updated ${formatTime(lastUpdated.toISOString())}` : 'Live company data'}
+                </span>
+                <button type="button" onClick={() => void refreshData()} disabled={isLoading} className="inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20 disabled:opacity-60">
+                  <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh
+                </button>
+                <button type="button" onClick={downloadReport} disabled={!analytics} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-violet-800 transition hover:bg-violet-50 disabled:opacity-60">
+                  <ArrowDownToLine className="h-4 w-4" />Download CSV
+                </button>
+              </>
+            )}
+          </div>
         </header>
 
         {isIntern ? (
           <div className="space-y-6">
-            <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 px-6 py-8 text-white shadow-lg sm:px-8">
-              <div className="pointer-events-none absolute -right-10 -top-20 h-64 w-64 rounded-full bg-teal-400/10 blur-3xl" />
-              <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-end">
-                <div>
-                  <p className="text-sm font-medium text-teal-200">{companyName} · Intern workspace</p>
-                  <h2 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">{greeting}, {user?.firstName || 'there'}.</h2>
-                  <p className="mt-2 max-w-xl text-sm leading-6 text-slate-300">Your internship progress, daily check-in, and next priorities—all in one place.</p>
-                </div>
-                <div className="rounded-2xl border border-white/15 bg-white/10 px-4 py-3 backdrop-blur">
-                  <p className="text-xs font-medium uppercase tracking-wider text-slate-300">Intern ID</p>
-                  <p className="mt-1 text-lg font-semibold">{user?.internId || 'Pending assignment'}</p>
-                </div>
-              </div>
-            </section>
-
             {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
 
             <section aria-label="My internship overview" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -280,6 +395,68 @@ export default function DashboardPage({ params }: { params: { domain: string } }
                 <Link href={`/${params.domain}/attendance`} className="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-teal-800 hover:text-teal-950">Open attendance <ArrowUpRight className="h-4 w-4" /></Link>
               </div>
             </section>
+            <DashboardSchedule domain={params.domain} items={personalScheduleItems} loading={internDataLoading} error={personalScheduleError} />
+            <NoticeboardCard domain={params.domain} notifications={personalNotifications} loading={internDataLoading} error={noticeboardError} />
+          </div>
+        ) : isPersonalWorkspace ? (
+          <div className="space-y-6">
+            {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
+
+            <section aria-label="My work overview" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <MetricLink
+                label="Today's attendance"
+                value={internAttendance?.today?.status?.replace(/_/g, ' ') || (internDataLoading ? 'Loading…' : 'Not checked in')}
+                note={internAttendance?.today?.check_in ? `Checked in ${formatTime(internAttendance.today.check_in)}` : 'Open attendance to check in'}
+                href={`/${params.domain}/attendance`}
+                icon={Clock3}
+                tone="bg-emerald-50 text-emerald-800"
+              />
+              <MetricLink
+                label="Recent attendance"
+                value={internDataLoading ? '—' : internAttendance?.history?.length || 0}
+                note="Recorded check-ins"
+                href={`/${params.domain}/attendance`}
+                icon={CalendarClock}
+                tone="bg-blue-50 text-blue-800"
+              />
+              <MetricLink
+                label="Company updates"
+                value={internDataLoading ? '—' : personalNotifications.length}
+                note="Messages in your inbox"
+                href={`/${params.domain}/notifications`}
+                icon={Bell}
+                tone="bg-violet-50 text-violet-800"
+              />
+              <MetricLink
+                label="Unread updates"
+                value={internDataLoading ? '—' : personalNotifications.filter((item) => !item.is_read).length}
+                note="Items to review"
+                href={`/${params.domain}/notifications`}
+                icon={CircleAlert}
+                tone="bg-amber-50 text-amber-800"
+              />
+            </section>
+
+            <section className="grid gap-6 xl:grid-cols-[1.2fr_0.8fr]">
+              <NoticeboardCard domain={params.domain} notifications={personalNotifications} loading={internDataLoading} error={noticeboardError} />
+              <div className="card">
+                <div className="flex items-center justify-between"><div><h3 className="font-semibold text-slate-900">Your tools</h3><p className="mt-1 text-sm text-slate-500">Quick links based on your account access.</p></div><Building2 className="h-5 w-5 text-slate-400" /></div>
+                <div className="mt-5 grid gap-3">
+                  {[
+                    { title: 'Tasks and assignments', detail: 'Review work and deadlines', href: `/${params.domain}/tasks`, icon: ClipboardList, color: 'text-amber-700 bg-amber-50' },
+                    { title: 'Online sessions', detail: 'See upcoming team sessions', href: `/${params.domain}/online-sessions`, icon: Video, color: 'text-blue-700 bg-blue-50' },
+                    { title: 'My profile', detail: 'Keep your details up to date', href: `/${params.domain}/profile`, icon: UserRound, color: 'text-violet-700 bg-violet-50' },
+                  ].map(({ title, detail, href, icon: Icon, color }) => (
+                    <Link key={href} href={href} className="flex items-center gap-3 rounded-xl border border-slate-200 p-3 transition hover:border-violet-200 hover:bg-violet-50/50">
+                      <span className={`flex h-10 w-10 items-center justify-center rounded-lg ${color}`}><Icon className="h-5 w-5" /></span>
+                      <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-slate-900">{title}</span><span className="mt-0.5 block text-xs text-slate-500">{detail}</span></span>
+                      <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400" />
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            </section>
+            <DashboardSchedule domain={params.domain} items={personalScheduleItems} loading={internDataLoading} error={personalScheduleError} />
           </div>
         ) : error ? (
           <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-rose-200 bg-rose-50 p-5 sm:flex-row sm:items-center sm:justify-between">
@@ -290,7 +467,7 @@ export default function DashboardPage({ params }: { params: { domain: string } }
           <div aria-live="polite" className="card p-8 text-center text-sm text-slate-500">{isLoading ? 'Loading company data…' : 'No dashboard data available.'}</div>
         ) : (
           <>
-            <section aria-label="Company key metrics" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+            <section aria-label="Company key metrics" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
               <MetricLink label="Employees" value={analytics.employees.total} note={`${analytics.employees.active} active`} href={`/${params.domain}/employees`} icon={Users} tone="bg-teal-50 text-teal-800" />
               <MetricLink label="Interns" value={analytics.interns.total} note={`${analytics.interns.active} active`} href={`/${params.domain}/interns`} icon={UserRound} tone="bg-blue-50 text-blue-800" />
               <MetricLink label="Present today" value={analytics.attendance.presentToday} note={`${attendanceRate}% of active workforce`} href={`/${params.domain}/attendance`} icon={Clock3} tone="bg-emerald-50 text-emerald-800" />
@@ -316,7 +493,7 @@ export default function DashboardPage({ params }: { params: { domain: string } }
                   <Link href={`/${params.domain}/departments-teams`} className="inline-flex items-center gap-1 text-sm font-medium text-teal-800 hover:text-teal-950">Departments <ArrowUpRight className="h-4 w-4" /></Link>
                 </div>
                 {chartData && analytics.departmentBreakdown.length ? (
-                  <DashboardBarChart data={chartData} options={{ responsive: true, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }} />
+                  <DashboardDoughnutChart data={chartData} options={{ responsive: true, cutout: '68%', plugins: { legend: { position: 'bottom' } } }} />
                 ) : <p className="py-10 text-center text-sm text-slate-500">No department workforce data available.</p>}
                 <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-100 pt-4 text-sm text-slate-600">
                   <span className="inline-flex items-center gap-2"><Building2 className="h-4 w-4 text-teal-700" />{analytics.organization.departments} departments</span>
@@ -330,7 +507,7 @@ export default function DashboardPage({ params }: { params: { domain: string } }
                   <div><h3 className="font-semibold text-slate-900">Task pipeline</h3><p className="mt-1 text-sm text-slate-500">{completionRate}% complete across {taskTotal} tasks.</p></div>
                   <Link href={`/${params.domain}/tasks`} aria-label="Open task management" className="rounded-md p-1 text-slate-500 hover:bg-slate-100"><ArrowUpRight className="h-5 w-5" /></Link>
                 </div>
-                {taskChartData && taskTotal > 0 ? <DashboardDoughnutChart data={taskChartData} options={{ responsive: true, plugins: { legend: { position: 'bottom' } } }} /> : <p className="py-10 text-center text-sm text-slate-500">No tasks have been created yet.</p>}
+                {taskChartData && taskTotal > 0 ? <DashboardBarChart data={taskChartData} options={{ responsive: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }} /> : <p className="py-10 text-center text-sm text-slate-500">No tasks have been created yet.</p>}
               </div>
             </section>
 
@@ -359,7 +536,7 @@ export default function DashboardPage({ params }: { params: { domain: string } }
               </div>
             </section>
 
-            <section className="grid gap-4 xl:grid-cols-2">
+            <section className="grid gap-4">
               <div className="card overflow-hidden p-0">
                 <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4"><div><h3 className="font-semibold text-slate-900">Today’s activity</h3><p className="mt-1 text-sm text-slate-500">Recent attendance, task, and company events.</p></div><Clock3 className="h-5 w-5 text-slate-400" /></div>
                 {analytics.activity.length ? <div className="divide-y divide-slate-100">{analytics.activity.slice(0, 8).map((item) => {
@@ -368,12 +545,11 @@ export default function DashboardPage({ params }: { params: { domain: string } }
                 })}</div> : <p className="px-5 py-8 text-center text-sm text-slate-500">No activity recorded today.</p>}
               </div>
 
-              <div className="card overflow-hidden p-0">
-                <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4"><div><h3 className="font-semibold text-slate-900">Upcoming sessions</h3><p className="mt-1 text-sm text-slate-500">The next scheduled company sessions.</p></div><Link href={`/${params.domain}/online-sessions`} className="text-sm font-medium text-teal-800 hover:text-teal-950">All sessions</Link></div>
-                {analytics.upcomingSessionList.length ? <div className="divide-y divide-slate-100">{analytics.upcomingSessionList.slice(0, 8).map((session) => <div key={session.id} className="flex items-center gap-3 px-5 py-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-rose-800"><Video className="h-4 w-4" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium text-slate-900">{session.title}</p><p className="mt-1 text-xs text-slate-500">{formatDate(session.start_time)} · {formatTime(session.start_time)} · {session.duration_minutes} min</p></div><span className="shrink-0 text-xs text-slate-500">{session.host_name || 'No host'}</span></div>)}</div> : <p className="px-5 py-8 text-center text-sm text-slate-500">No upcoming sessions scheduled.</p>}
-                <div className="flex flex-wrap gap-4 border-t border-slate-100 px-5 py-3 text-xs text-slate-500"><span><CheckCircle2 className="mr-1 inline h-4 w-4 text-emerald-700" />{analytics.certificates.issued} certificates issued</span><span><CircleAlert className="mr-1 inline h-4 w-4 text-amber-700" />{analytics.certificates.pending} awaiting approval</span></div>
-              </div>
+              <DashboardSchedule domain={params.domain} items={companyScheduleItems} loading={isLoading} />
             </section>
+
+            <div className="flex flex-wrap gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm text-slate-600"><span><CheckCircle2 className="mr-1 inline h-4 w-4 text-emerald-700" />{analytics.certificates.issued} certificates issued</span><span><CircleAlert className="mr-1 inline h-4 w-4 text-amber-700" />{analytics.certificates.pending} awaiting approval</span></div>
+            <NoticeboardCard domain={params.domain} notifications={personalNotifications} loading={noticeboardLoading} error={noticeboardError} />
           </>
         )}
       </div>

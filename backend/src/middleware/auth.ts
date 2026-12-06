@@ -20,6 +20,13 @@ export function authenticate(
       token,
       process.env.JWT_SECRET || 'dev-secret'
     ) as JwtPayload;
+    if (payload.passwordChangeRequired && !(req.baseUrl === '/api/password' && req.path === '/profile')) {
+      res.status(403).json({
+        error: 'Change your temporary password before continuing.',
+        code: 'PASSWORD_CHANGE_REQUIRED',
+      });
+      return;
+    }
     req.user = payload;
     req.tenantSchema = payload.schemaName;
     next();

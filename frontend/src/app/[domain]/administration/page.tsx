@@ -143,6 +143,13 @@ interface CompanyHierarchySettings {
   canManage: boolean;
 }
 
+interface CompanySecuritySettings {
+  firstLoginPasswordChangeEnabled: boolean;
+  captchaEnabled: boolean;
+  canManageFirstLoginPasswordChange: boolean;
+  canManageCaptcha: boolean;
+}
+
 export default function AdministrationPage({ params }: { params: { domain: string } }) {
   const api = useApi();
   const { user } = useAuth();
@@ -155,11 +162,14 @@ export default function AdministrationPage({ params }: { params: { domain: strin
   const [selectedPermissions, setSelectedPermissions] = useState<Permission[]>([]);
   const [selectedRole, setSelectedRole] = useState('MANAGER');
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'roles' | 'permissions' | 'modules' | 'access' | 'hierarchy'>(
+  const [activeTab, setActiveTab] = useState<'roles' | 'permissions' | 'modules' | 'access' | 'hierarchy' | 'security'>(
     isCompanyAdmin(normalizedRole) ? 'roles' : 'permissions'
   );
   const [roles, setRoles] = useState<CompanyRole[]>([]);
   const [hierarchySettings, setHierarchySettings] = useState<CompanyHierarchySettings>({ roles: [], isCompanyDefault: false, canManage: false });
+  const [securitySettings, setSecuritySettings] = useState<CompanySecuritySettings | null>(null);
+  const [securityError, setSecurityError] = useState('');
+  const [securityMessage, setSecurityMessage] = useState('');
   const [roleForm, setRoleForm] = useState({ name: '', description: '' });
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [roleMessage, setRoleMessage] = useState('');
@@ -232,6 +242,31 @@ export default function AdministrationPage({ params }: { params: { domain: strin
   }, [params.domain]);
 
   useEffect(() => {
+    if (!isCompanyAdmin(normalizedRole)) return;
+    api.get<CompanySecuritySettings>(`/company/${params.domain}/security-settings`)
+      .then(setSecuritySettings)
+      .catch((error) => setSecurityError(error instanceof Error ? error.message : 'Unable to load company login security settings.'));
+  }, [api, normalizedRole, params.domain]);
+
+  const updateSecuritySetting = async (
+    field: 'firstLoginPasswordChangeEnabled' | 'captchaEnabled',
+    value: boolean
+  ) => {
+    setSecurityError('');
+    setSecurityMessage('');
+    try {
+      const updated = await api.patch<Pick<CompanySecuritySettings, 'firstLoginPasswordChangeEnabled' | 'captchaEnabled'>>(
+        `/company/${params.domain}/security-settings`,
+        { [field]: value }
+      );
+      setSecuritySettings((current) => current ? { ...current, ...updated } : current);
+      setSecurityMessage('Login security setting updated.');
+    } catch (error) {
+      setSecurityError(error instanceof Error ? error.message : 'Unable to update company login security settings.');
+    }
+  };
+
+  useEffect(() => {
     const refreshHierarchy = (event: StorageEvent) => {
       if (event.key !== 'role-hierarchy-updated') return;
       api.get<CompanyHierarchySettings>(`/${params.domain}/role-hierarchy`)
@@ -246,12 +281,13 @@ export default function AdministrationPage({ params }: { params: { domain: strin
     () => users.find((row) => row.id === selectedUserId) || null,
     [users, selectedUserId]
   );
-  const adminTabs: Array<'roles' | 'permissions' | 'modules' | 'access' | 'hierarchy'> = [
+  const adminTabs: Array<'roles' | 'permissions' | 'modules' | 'access' | 'hierarchy' | 'security'> = [
     'roles',
     'permissions',
     'modules',
     'access',
     ...(isCompanyAdmin(normalizedRole) ? ['hierarchy' as const] : []),
+    ...(isCompanyAdmin(normalizedRole) ? ['security' as const] : []),
   ];
 
   useEffect(() => {
@@ -325,7 +361,7 @@ export default function AdministrationPage({ params }: { params: { domain: strin
         </div>
 
         <div className="grid gap-6 lg:grid-cols-[320px,1fr]">
-          <div className="card p-4">
+          {activeTab !== 'security' && <div className="card p-4">
             <h2 className="mb-3 text-lg font-semibold">Users</h2>
             <div className="space-y-2">
               {loading ? (
@@ -347,10 +383,56 @@ export default function AdministrationPage({ params }: { params: { domain: strin
                 ))
               )}
             </div>
-          </div>
+          </div>}
 
-          <div className="card p-5">
-            {activeTab === 'hierarchy' ? (
+          <div className={`card p-5 ${activeTab === 'security' ? 'lg:col-span-2' : ''}`}>
+            {activeTab === 'security' ? (
+              <div className="mx-auto max-w-3xl space-y-5">
+                <div>
+                  <h2 className="text-xl font-semibold text-slate-900">Company Login Security</h2>
+                  <p className="mt-1 text-sm text-slate-500">Manage first-login password changes and CAPTCHA when the Platform Admin grants access.</p>
+                </div>
+                {securityMessage && <p role="status" className="text-sm text-emerald-700">{securityMessage}</p>}
+                {securityError && <p role="alert" className="text-sm text-rose-700">{securityError}</p>}
+                {!securitySettings && !securityError && <p className="text-sm text-slate-500">Loading login security settings…</p>}
+                {securitySettings && (
+                  <div className="space-y-4">
+                    {securitySettings.canManageFirstLoginPasswordChange ? (
+                      <label className="flex items-start gap-3 rounded-xl border border-slate-200 p-4 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={securitySettings.firstLoginPasswordChangeEnabled}
+                          onChange={(event) => void updateSecuritySetting('firstLoginPasswordChangeEnabled', event.target.checked)}
+                        />
+                        <span>
+                          <span className="block font-medium text-slate-800">Require a password change on first login</span>
+                          <span className="mt-1 block text-slate-500">Applies to employees and interns whose credentials were generated by an administrator. The requirement ends after the password is changed.</span>
+                        </span>
+                      </label>
+                    ) : (
+                      <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">The Platform Admin has not granted permission to manage the first-login password setting.</p>
+                    )}
+                    {securitySettings.canManageCaptcha ? (
+                      <div className="space-y-2">
+                        <label className="flex items-start gap-3 rounded-xl border border-slate-200 p-4 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={securitySettings.captchaEnabled}
+                            onChange={(event) => void updateSecuritySetting('captchaEnabled', event.target.checked)}
+                          />
+                          <span>
+                            <span className="block font-medium text-slate-800">Require CAPTCHA verification at company login</span>
+                            <span className="mt-1 block text-slate-500">Protects employee, intern, and company-administrator sign-ins for this company.</span>
+                          </span>
+                        </label>
+                      </div>
+                    ) : (
+                      <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">The Platform Admin has not granted permission to manage the CAPTCHA setting.</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : activeTab === 'hierarchy' ? (
               <div className="space-y-5">
                 <div>
                   <h2 className="text-xl font-semibold text-slate-900">Company role hierarchy</h2>

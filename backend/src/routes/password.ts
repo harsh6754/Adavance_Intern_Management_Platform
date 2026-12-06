@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import Joi from 'joi';
+import jwt from 'jsonwebtoken';
 import { queryOne, query, tenantTable } from '../db';
 import { hashPassword, comparePassword, generateTempPassword } from '../utils/password';
 import { authenticate } from '../middleware/auth';
@@ -13,7 +14,7 @@ const forgotPasswordSchema = Joi.object({
 });
 
 const resetPasswordSchema = Joi.object({
-  currentPassword: Joi.string().required(),
+  currentPassword: Joi.string().allow('').optional(),
   newPassword: Joi.string().min(8).required(),
 });
 
@@ -86,7 +87,7 @@ router.patch('/profile', authenticate, async (req: Request, res: Response) => {
     const userId = req.user!.userId;
 
     const user = await queryOne<Record<string, unknown>>(
-      `SELECT password_hash FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
+      `SELECT password_hash, must_change_password FROM ${tenantTable(schema, 'users')} WHERE id = $1 AND is_active = true`,
       [userId]
     );
 
@@ -95,7 +96,12 @@ router.patch('/profile', authenticate, async (req: Request, res: Response) => {
       return;
     }
 
-    const valid = await comparePassword(value.currentPassword, user.password_hash as string);
+    const forcedChange = req.user?.passwordChangeRequired === true && user.must_change_password === true;
+    if (!forcedChange && !value.currentPassword) {
+      res.status(400).json({ error: 'Current password is required.' });
+      return;
+    }
+    const valid = forcedChange || await comparePassword(value.currentPassword || '', user.password_hash as string);
     if (!valid) {
       res.status(401).json({ error: 'Current password is incorrect' });
       return;
@@ -107,7 +113,24 @@ router.patch('/profile', authenticate, async (req: Request, res: Response) => {
       [passwordHash, userId]
     );
 
-    res.json({ message: 'Password updated successfully' });
+    const token = jwt.sign(
+      {
+        userId: req.user!.userId,
+        companyId: req.user!.companyId,
+        schemaName: req.user!.schemaName,
+        companyCode: req.user!.companyCode,
+        domain: req.user!.domain,
+        role: req.user!.role,
+        email: req.user!.email,
+        internId: req.user!.internId,
+        permissions: req.user!.permissions,
+        sessionId: req.user!.sessionId,
+        passwordChangeRequired: false,
+      },
+      process.env.JWT_SECRET || 'dev-secret',
+      { expiresIn: '24h' }
+    );
+    res.json({ message: 'Password updated successfully', token });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to update password' });

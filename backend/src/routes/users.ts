@@ -556,7 +556,6 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
     const requirements = {
       department: roleConfiguration?.departmentRequired ?? false,
       team: roleConfiguration?.teamRequired ?? false,
-      reportsTo: roleConfiguration?.reportsToRequired ?? false,
     };
     if (requirements.department && !value.departmentId) {
       res.status(400).json({ error: 'Department is required for this role.' });
@@ -564,10 +563,6 @@ router.post('/:domain/users', async (req: Request, res: Response) => {
     }
     if (requirements.team && !value.teamId) {
       res.status(400).json({ error: 'Team is required for this role.' });
-      return;
-    }
-    if (requirements.reportsTo && !value.reportsToUserId) {
-      res.status(400).json({ error: 'Reports To is required for this role.' });
       return;
     }
     if (value.departmentId) {
