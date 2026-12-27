@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api } from '@/lib/api';
 
@@ -12,13 +12,24 @@ interface CaptchaChallenge {
 interface CaptchaWidgetProps {
   resetKey: number;
   onToken: (token: string) => void;
+  scope?: 'company' | 'platform';
+  loginId?: string;
 }
 
-export function CaptchaWidget({ resetKey, onToken }: CaptchaWidgetProps) {
+export function CaptchaWidget({ resetKey, onToken, scope = 'company', loginId }: CaptchaWidgetProps) {
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
   const [answer, setAnswer] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const loadChallenge = useCallback(
+    () => scope === 'platform'
+      ? api<CaptchaChallenge>('/auth/captcha-challenge?scope=platform')
+      : api<CaptchaChallenge>('/auth/captcha-challenge', {
+        method: 'POST',
+        body: { loginId },
+      }),
+    [scope, loginId]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -28,7 +39,7 @@ export function CaptchaWidget({ resetKey, onToken }: CaptchaWidgetProps) {
     setError('');
     onToken('');
 
-    api<CaptchaChallenge>('/auth/captcha-challenge')
+    loadChallenge()
       .then((result) => {
         if (!cancelled) setChallenge(result);
       })
@@ -40,7 +51,7 @@ export function CaptchaWidget({ resetKey, onToken }: CaptchaWidgetProps) {
       });
 
     return () => { cancelled = true; };
-  }, [resetKey, onToken]);
+  }, [resetKey, onToken, loadChallenge]);
 
   const updateAnswer = (value: string) => {
     const normalized = value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
@@ -61,7 +72,7 @@ export function CaptchaWidget({ resetKey, onToken }: CaptchaWidgetProps) {
             setChallenge(null);
             setError('');
             setLoading(true);
-            api<CaptchaChallenge>('/auth/captcha-challenge')
+            loadChallenge()
               .then(setChallenge)
               .catch((loadError) => setError(loadError instanceof Error ? loadError.message : 'Unable to load CAPTCHA challenge.'))
               .finally(() => setLoading(false));

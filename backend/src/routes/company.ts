@@ -119,10 +119,25 @@ router.get('/locations/postal-codes/:cityId', async (req, res) => {
   }
 });
 
+const registrationIndustries = [
+  'Information Technology',
+  'Finance and Banking',
+  'Healthcare',
+  'Education',
+  'Manufacturing',
+  'Retail and E-commerce',
+  'Professional Services',
+  'Logistics and Transportation',
+  'Construction and Real Estate',
+  'Government and Public Sector',
+  'Other',
+];
+const registrationEmployeeRanges = ['1-10', '11-50', '51-200', '201-500', '501-1000', '1000+'];
+
 const registerSchema = Joi.object({
   name: Joi.string().min(2).max(255).required(),
   domain: Joi.string().min(2).max(100).required(),
-  companyType: Joi.string().max(100),
+  companyType: Joi.string().max(100).required(),
   email: Joi.string().email().required(),
   password: Joi.string().min(8).required(),
   hrName: Joi.string().max(255).allow('', null),
@@ -130,14 +145,18 @@ const registerSchema = Joi.object({
   hrPhone: Joi.string().max(50).allow('', null),
   adminFirstName: Joi.string().required(),
   adminLastName: Joi.string().required(),
-  legalName: Joi.string().max(255).allow('', null),
-  registrationNumber: Joi.string().max(100).allow('', null),
+  legalName: Joi.string().trim().min(2).max(255).required(),
+  registrationNumber: Joi.string().trim().min(2).max(100).required(),
+  industry: Joi.string().valid(...registrationIndustries).required(),
+  employeeCountRange: Joi.string().valid(...registrationEmployeeRanges).required(),
+  yearFounded: Joi.number().integer().min(1800).max(new Date().getFullYear()).required(),
+  businessDescription: Joi.string().trim().min(30).max(1500).required(),
   gstNumber: Joi.string().max(100).allow('', null),
-  phone: Joi.string().max(50).allow('', null),
-  address: Joi.string().max(500).allow('', null),
-  city: Joi.string().max(100).allow('', null),
-  state: Joi.string().max(100).allow('', null),
-  country: Joi.string().max(100).allow('', null),
+  phone: Joi.string().trim().pattern(/^[+()\d\s.-]{7,25}$/).required(),
+  address: Joi.string().trim().min(5).max(500).required(),
+  city: Joi.string().trim().min(2).max(100).required(),
+  state: Joi.string().trim().min(2).max(100).required(),
+  country: Joi.string().trim().min(2).max(100).required(),
   postalCode: Joi.string().max(20).allow('', null),
   website: Joi.string().uri().allow('', null),
   companyDetails: Joi.object({
@@ -152,17 +171,25 @@ const registerSchema = Joi.object({
     postalCode: Joi.string().allow('', null),
     website: Joi.string().allow('', null),
   }).unknown(true).default({}),
-  documents: Joi.object().unknown(true).default({}),
+  documents: Joi.object({
+    businessRegistrationCertificate: Joi.string().min(1).required(),
+    gstCertificate: Joi.string().min(1).required(),
+    panCard: Joi.string().min(1).required(),
+    bankAccountProof: Joi.string().min(1).required(),
+    authorizedSignatoryId: Joi.string().min(1).required(),
+    addressProof: Joi.string().allow('', null),
+    tradeLicense: Joi.string().allow('', null),
+  }).unknown(true).required(),
   acknowledgements: Joi.object({
-    termsAccepted: Joi.boolean().default(false),
-    dataConfirmed: Joi.boolean().default(false),
-    onboardingApproved: Joi.boolean().default(false),
-  }).unknown(true).default({}),
+    termsAccepted: Joi.boolean().valid(true).required(),
+    dataConfirmed: Joi.boolean().valid(true).required(),
+    onboardingApproved: Joi.boolean().valid(true).required(),
+  }).unknown(true).required(),
   digitalSignature: Joi.object({
     fullName: Joi.string().allow('', null),
     signedAt: Joi.string().allow('', null),
   }).unknown(true).default({}),
-  signatureName: Joi.string().max(255).allow('', null),
+  signatureName: Joi.string().trim().min(2).max(255).required(),
 }).unknown(true);
 
 const defaultCompanyAdminPermissions = [
@@ -322,10 +349,11 @@ router.post('/register', async (req: Request, res: Response) => {
       domain
     );
 
+    await ensureCompanyVerificationTables();
     const result = await withTransaction(async (client) => {
       const companyResult = await client.query(
-        `INSERT INTO companies (name, domain, company_code, schema_name, company_type, email, hr_name, hr_email, hr_phone, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING')
+        `INSERT INTO companies (name, domain, company_code, schema_name, company_type, email, hr_name, hr_email, hr_phone, registration_details, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'PENDING')
          RETURNING *`,
         [
           value.name,
@@ -337,11 +365,26 @@ router.post('/register', async (req: Request, res: Response) => {
           value.hrName || null,
           value.hrEmail || null,
           value.hrPhone || null,
+          JSON.stringify({
+            legalName: value.legalName,
+            registrationNumber: value.registrationNumber,
+            industry: value.industry,
+            employeeCountRange: value.employeeCountRange,
+            yearFounded: value.yearFounded,
+            businessDescription: value.businessDescription,
+            gstNumber: value.gstNumber || null,
+            phone: value.phone,
+            address: value.address,
+            city: value.city,
+            state: value.state,
+            country: value.country,
+            postalCode: value.postalCode || null,
+            website: value.website || null,
+          }),
         ]
       );
       const newCompany = companyResult.rows[0];
 
-      await ensureCompanyVerificationTables();
       await seedCompanyVerificationDocuments(newCompany.id, client);
 
       await client.query('SELECT create_tenant_schema($1, $2)', [
@@ -670,8 +713,21 @@ router.get('/:domain', async (req: Request, res: Response) => {
 
 router.get('/:domain/documents', authenticate, async (req: Request, res: Response) => {
   try {
-    const company = await queryOne(
-      'SELECT id, name, domain, company_code, email, hr_name, hr_email, hr_phone, status, created_at, updated_at, schema_name FROM companies WHERE domain = $1',
+    await ensureCompanyVerificationTables();
+    const company = await queryOne<{
+      id: string;
+      name: string;
+      domain: string;
+      company_code: string;
+      email: string;
+      company_type: string | null;
+      hr_name: string | null;
+      hr_email: string | null;
+      hr_phone: string | null;
+      registration_details: Record<string, unknown> | null;
+      status: string;
+    }>(
+      'SELECT id, name, domain, company_code, email, company_type, hr_name, hr_email, hr_phone, registration_details, status FROM companies WHERE domain = $1',
       [req.params.domain.toLowerCase()]
     );
 
@@ -684,8 +740,6 @@ router.get('/:domain/documents', authenticate, async (req: Request, res: Respons
       res.status(403).json({ error: 'Access denied' });
       return;
     }
-
-    await ensureCompanyVerificationTables();
 
     const documents = await query<{ 
       id: string;
@@ -749,6 +803,12 @@ router.get('/:domain/documents', authenticate, async (req: Request, res: Respons
         name: company.name,
         domain: company.domain,
         companyCode: company.company_code,
+        email: company.email,
+        companyType: company.company_type,
+        hrName: company.hr_name,
+        hrEmail: company.hr_email,
+        hrPhone: company.hr_phone,
+        registrationDetails: company.registration_details || {},
         status: company.status,
       },
       documents: withVersions,

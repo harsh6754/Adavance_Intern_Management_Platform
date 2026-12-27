@@ -624,4 +624,68 @@ router.get('/:domain/notifications', authenticate, resolveTenant, requireSameTen
   }
 });
 
+router.get('/:domain/notifications/summary', authenticate, resolveTenant, requireSameTenant, async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    const [notifications, unread] = await Promise.all([
+      query(
+        `SELECT id, title, message, type, is_read, created_at
+         FROM ${tenantTable(schema, 'notifications')}
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 8`,
+        [req.user!.userId]
+      ),
+      queryOne<{ count: number }>(
+        `SELECT COUNT(*)::int AS count
+         FROM ${tenantTable(schema, 'notifications')}
+         WHERE user_id = $1 AND is_read = false`,
+        [req.user!.userId]
+      ),
+    ]);
+    res.json({ notifications, unreadCount: unread?.count ?? 0 });
+  } catch (err) {
+    console.error('Failed to fetch notification summary:', err);
+    res.status(500).json({ error: 'Failed to fetch notification summary' });
+  }
+});
+
+router.patch('/:domain/notifications/read-all', authenticate, resolveTenant, requireSameTenant, async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    const result = await query(
+      `UPDATE ${tenantTable(schema, 'notifications')}
+       SET is_read = true
+       WHERE user_id = $1 AND is_read = false
+       RETURNING id`,
+      [req.user!.userId]
+    );
+    res.json({ updatedCount: result.length });
+  } catch (err) {
+    console.error('Failed to mark notifications as read:', err);
+    res.status(500).json({ error: 'Failed to mark notifications as read' });
+  }
+});
+
+router.patch('/:domain/notifications/:id/read', authenticate, resolveTenant, requireSameTenant, async (req: Request, res: Response) => {
+  try {
+    const schema = req.tenantSchema!;
+    const notification = await queryOne<{ id: string }>(
+      `UPDATE ${tenantTable(schema, 'notifications')}
+       SET is_read = true
+       WHERE id = $1 AND user_id = $2
+       RETURNING id`,
+      [req.params.id, req.user!.userId]
+    );
+    if (!notification) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
+    res.json({ message: 'Notification marked as read' });
+  } catch (err) {
+    console.error('Failed to mark notification as read:', err);
+    res.status(500).json({ error: 'Failed to mark notification as read' });
+  }
+});
+
 export default router;

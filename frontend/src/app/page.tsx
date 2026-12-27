@@ -14,10 +14,13 @@ import {
   Clock3,
   ClipboardList,
   FileText,
+  GraduationCap,
   PlayCircle,
+  Quote,
   Rocket,
   ShieldCheck,
   Sparkles,
+  Star,
   Users,
   Video,
 } from 'lucide-react';
@@ -46,6 +49,18 @@ interface LandingPageContent {
     title?: string;
     subtitle?: string;
   };
+  connectedWorkspace?: {
+    title?: string;
+    subtitle?: string;
+    employeeTitle?: string;
+    employeeDescription?: string;
+    internTitle?: string;
+    internDescription?: string;
+    analyticsTitle?: string;
+    analyticsDescription?: string;
+    sessionsTitle?: string;
+    sessionsDescription?: string;
+  };
   benefits: string[];
   features: Array<{
     id: string;
@@ -55,6 +70,20 @@ interface LandingPageContent {
     iconName?: string | null;
   }>;
   media: LandingPageMediaAsset[];
+}
+
+interface PublicPlatformData {
+  stats: {
+    companyCount: number;
+    employeeCount: number;
+    internCount: number;
+  };
+  testimonials: Array<{
+    id: string;
+    quote: string;
+    role: string;
+    submittedAt: string;
+  }>;
 }
 
 const featureCards = [
@@ -118,6 +147,8 @@ const benefits = [
 
 export default function HomePage() {
   const [content, setContent] = useState<LandingPageContent | null>(null);
+  const [platformData, setPlatformData] = useState<PublicPlatformData | null>(null);
+  const [platformDataError, setPlatformDataError] = useState(false);
   const [activeMediaIndex, setActiveMediaIndex] = useState(0);
 
   useEffect(() => {
@@ -135,6 +166,23 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const apiBase = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api').replace(/\/$/, '');
+
+    fetch(`${apiBase}/feedback/public`, { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Failed to load public platform data');
+        return response.json() as Promise<PublicPlatformData>;
+      })
+      .then(setPlatformData)
+      .catch(() => {
+        if (!controller.signal.aborted) setPlatformDataError(true);
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     if (!content?.media?.length) return;
     const interval = setInterval(() => {
       setActiveMediaIndex((previous) => (previous + 1) % content.media.length);
@@ -144,9 +192,16 @@ export default function HomePage() {
 
   const hero = content?.hero;
   const featureIntro = content?.featureIntro;
+  const connectedWorkspace = content?.connectedWorkspace;
   const benefitList = content?.benefits || benefits;
   const featureList = content?.features?.length ? content.features : featureCards;
   const mediaItems = content?.media || [];
+  const workspaceCards = [
+    { title: connectedWorkspace?.employeeTitle || 'Employee Dashboard', description: connectedWorkspace?.employeeDescription || 'Assign work and review progress', icon: Users },
+    { title: connectedWorkspace?.internTitle || 'Intern Dashboard', description: connectedWorkspace?.internDescription || 'View tasks and access resources', icon: GraduationCap },
+    { title: connectedWorkspace?.analyticsTitle || 'Analytics', description: connectedWorkspace?.analyticsDescription || 'Track performance and productivity', icon: BarChart3 },
+    { title: connectedWorkspace?.sessionsTitle || 'Online Sessions', description: connectedWorkspace?.sessionsDescription || 'Host remote learning and check-ins', icon: Video },
+  ];
 
   return (
     <div className="min-h-screen overflow-hidden bg-[#f8fafc] text-slate-900 selection:bg-teal-100 selection:text-teal-950">
@@ -214,9 +269,9 @@ export default function HomePage() {
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600"><span className="h-1.5 w-1.5 rounded-full bg-teal-600" />Example workspace</span>
               </div>
               <div className="grid gap-3 bg-slate-50/70 p-4 sm:grid-cols-3 sm:p-5">
-                <div className="rounded-xl border border-slate-200/80 bg-white p-4"><div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">Active interns</span><Users className="h-4 w-4 text-teal-700" /></div><p className="mt-3 text-2xl font-bold tracking-tight text-slate-950">24</p><p className="mt-1 text-[11px] text-slate-500">Across 4 teams</p></div>
-                <div className="rounded-xl border border-slate-200/80 bg-white p-4">                <div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">Work in progress</span><ClipboardList className="h-4 w-4 text-teal-700" /></div><p className="mt-3 text-2xl font-bold tracking-tight text-slate-950">18</p><p className="mt-1 text-[11px] text-slate-500">Tasks being worked on</p></div>
-                <div className="rounded-xl border border-slate-200/80 bg-white p-4"><div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">Need review</span><Clock3 className="h-4 w-4 text-amber-700" /></div><p className="mt-3 text-2xl font-bold tracking-tight text-slate-950">6</p><p className="mt-1 text-[11px] text-slate-500">Submissions to review</p></div>
+                <div className="rounded-xl border border-slate-200/80 bg-white p-4"><div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">Active companies</span><Building2 className="h-4 w-4 text-teal-700" /></div><p className="mt-3 text-2xl font-bold tracking-tight text-slate-950">{platformData?.stats.companyCount.toLocaleString() ?? '—'}</p><p className="mt-1 text-[11px] text-slate-500">Organizations on the platform</p></div>
+                <div className="rounded-xl border border-slate-200/80 bg-white p-4"><div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">Employees</span><Users className="h-4 w-4 text-teal-700" /></div><p className="mt-3 text-2xl font-bold tracking-tight text-slate-950">{platformData?.stats.employeeCount.toLocaleString() ?? '—'}</p><p className="mt-1 text-[11px] text-slate-500">Active team members</p></div>
+                <div className="rounded-xl border border-slate-200/80 bg-white p-4"><div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">Interns</span><GraduationCap className="h-4 w-4 text-teal-700" /></div><p className="mt-3 text-2xl font-bold tracking-tight text-slate-950">{platformData?.stats.internCount.toLocaleString() ?? '—'}</p><p className="mt-1 text-[11px] text-slate-500">Active learning journeys</p></div>
               </div>
               <div className="grid gap-5 p-5 sm:grid-cols-[1.1fr_0.9fr] sm:p-6">
                 <div>
@@ -281,26 +336,17 @@ export default function HomePage() {
           <div className="rounded-3xl border border-slate-200 bg-white/80 p-8 shadow-sm">
             <div className="max-w-3xl">
               <p className="text-sm font-semibold uppercase tracking-[0.2em] text-teal-800">A connected workspace</p>
-              <h2 className="mt-3 text-3xl font-semibold text-slate-900">A complete platform designed for modern teams.</h2>
-              <p className="mt-4 text-lg text-slate-600">From task execution to performance reviews, the experience is built to feel polished, intuitive, and ready for enterprise use.</p>
+              <h2 className="mt-3 text-3xl font-semibold text-slate-900">{connectedWorkspace?.title || 'A complete platform designed for modern teams.'}</h2>
+              <p className="mt-4 text-lg text-slate-600">{connectedWorkspace?.subtitle || 'From task execution to performance reviews, the experience is built to feel polished, intuitive, and ready for enterprise use.'}</p>
             </div>
             <div className="mt-8 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-              {[
-                ['Employee Dashboard', 'Assign work and review progress'],
-                ['Intern Dashboard', 'View tasks and access resources'],
-                ['Analytics', 'Track performance and productivity'],
-                ['Online Sessions', 'Host remote learning and check-ins'],
-              ].map(([title, label]) => (
+              {workspaceCards.map(({ title, description, icon: Icon }) => (
                 <div key={title} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <div className="mb-3 flex h-24 items-end gap-2 overflow-hidden rounded-xl border border-slate-200 bg-white p-3">
-                    <span className="h-1/2 w-1/5 rounded-t bg-teal-100" />
-                    <span className="h-3/4 w-1/5 rounded-t bg-teal-200" />
-                    <span className="h-2/3 w-1/5 rounded-t bg-teal-300" />
-                    <span className="h-full w-1/5 rounded-t bg-teal-600" />
-                    <span className="ml-auto flex h-9 w-9 items-center justify-center self-start rounded-lg bg-slate-100 text-slate-600"><BarChart3 className="h-4 w-4" /></span>
+                  <div className="mb-3 flex h-24 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-800"><Icon className="h-6 w-6" /></span>
                   </div>
                   <h3 className="font-semibold text-slate-900">{title}</h3>
-                  <p className="mt-1 text-sm text-slate-600">{label}</p>
+                  <p className="mt-1 text-sm text-slate-600">{description}</p>
                 </div>
               ))}
             </div>
@@ -347,6 +393,42 @@ export default function HomePage() {
                 </div>
               ))}
             </div>
+          </div>
+        </section>
+
+        <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
+          <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-col justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-teal-50 via-white to-slate-50 px-6 py-8 sm:flex-row sm:items-end sm:px-8">
+              <div>
+                <p className="text-sm font-semibold uppercase tracking-[0.2em] text-teal-800">Community voices</p>
+                <h2 className="mt-3 text-3xl font-semibold text-slate-900">Feedback from the people who make it work.</h2>
+                <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600">Hear from company administrators, employees, and interns using the platform.</p>
+              </div>
+              <div className="inline-flex w-fit items-center gap-2 rounded-full border border-teal-100 bg-white px-3 py-1.5 text-xs font-medium text-slate-600">
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                Recent platform feedback
+              </div>
+            </div>
+            {platformDataError ? (
+              <p className="px-6 py-10 text-center text-sm text-slate-500 sm:px-8">Feedback is temporarily unavailable. Please try again later.</p>
+            ) : platformData?.testimonials.length ? (
+              <div className="grid gap-4 p-6 sm:grid-cols-2 sm:p-8 lg:grid-cols-3">
+                {platformData.testimonials.slice(0, 5).map((testimonial) => (
+                  <article key={testimonial.id} className="flex flex-col rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
+                    <Quote className="h-5 w-5 text-teal-700" />
+                    <p className="mt-4 flex-1 whitespace-pre-wrap text-sm leading-7 text-slate-700">{testimonial.quote}</p>
+                    <div className="mt-5 border-t border-slate-200 pt-4">
+                      <p className="text-sm font-semibold text-slate-900">{testimonial.role}</p>
+                      <p className="mt-1 text-xs text-slate-500">{new Date(testimonial.submittedAt).toLocaleDateString()}</p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className="px-6 py-10 text-center text-sm text-slate-500 sm:px-8">
+                {platformData ? 'Feedback will appear here once responses are submitted.' : 'Loading community feedback…'}
+              </p>
+            )}
           </div>
         </section>
 

@@ -106,6 +106,97 @@ function canViewFeedback(req: Request): boolean {
   return canCreateFeedback(req) || Boolean(req.user?.permissions?.includes('VIEW_FEEDBACK_RESPONSES'));
 }
 
+router.get('/public', async (_req: Request, res: Response) => {
+  try {
+    await ensureFeedbackTables();
+    const companies = await query<{ id: string; schema_name: string }>(
+      `SELECT id, schema_name
+       FROM public.companies
+       WHERE domain <> 'platform' AND status = 'ACTIVE'`
+    );
+
+    const companyData = await Promise.all(companies.map(async (company) => {
+      const [employees, interns, testimonials] = await Promise.all([
+        queryOne<{ count: number }>(
+          `SELECT COUNT(*)::int AS count
+           FROM ${tenantTable(company.schema_name, 'users')}
+           WHERE is_active = true
+             AND role NOT IN ('INTERN', 'PRIMARY_ADMIN', 'SUPER_ADMIN', 'PLATFORM_ADMIN')`
+        ),
+        queryOne<{ count: number }>(
+          `SELECT COUNT(*)::int AS count
+           FROM ${tenantTable(company.schema_name, 'interns')} intern
+           JOIN ${tenantTable(company.schema_name, 'users')} person
+             ON person.id = intern.user_id
+           WHERE intern.status = 'ACTIVE' AND person.is_active = true`
+        ),
+        query<{ id: string; quote: string; role: string; submitted_at: string }>(
+          `SELECT assignment.id,
+                  quote.quote,
+                  CASE
+                    WHEN person.role = 'INTERN' THEN 'Intern'
+                    WHEN person.role IN ('PRIMARY_ADMIN', 'SUPER_ADMIN') THEN 'Company admin'
+                    ELSE 'Employee'
+                  END AS role,
+                  assignment.submitted_at
+           FROM public.feedback_assignments assignment
+           JOIN public.feedback_forms form ON form.id = assignment.form_id
+           JOIN ${tenantTable(company.schema_name, 'users')} person
+             ON person.id = assignment.user_id
+           CROSS JOIN LATERAL (
+             SELECT BTRIM(answer.answer_data->>'value') AS quote
+             FROM jsonb_array_elements(form.questions)
+               WITH ORDINALITY AS question(question_data, question_order)
+             JOIN jsonb_array_elements(assignment.response)
+               AS answer(answer_data)
+               ON question.question_data->>'id' = answer.answer_data->>'questionId'
+             WHERE question.question_data->>'type' = 'TEXT'
+               AND NULLIF(BTRIM(answer.answer_data->>'value'), '') IS NOT NULL
+             ORDER BY question.question_order
+             LIMIT 1
+           ) quote
+           WHERE assignment.company_id = $1
+             AND assignment.submitted_at IS NOT NULL
+             AND form.is_active = true
+             AND form.created_by_role = 'PLATFORM_ADMIN'
+           ORDER BY assignment.submitted_at DESC
+           LIMIT 5`,
+          [company.id]
+        ),
+      ]);
+
+      return {
+        employeeCount: employees?.count ?? 0,
+        internCount: interns?.count ?? 0,
+        testimonials,
+      };
+    }));
+
+    const testimonials = companyData
+      .flatMap((company) => company.testimonials)
+      .sort((left, right) => new Date(right.submitted_at).getTime() - new Date(left.submitted_at).getTime())
+      .slice(0, 5)
+      .map((item) => ({
+        id: item.id,
+        quote: item.quote,
+        role: item.role,
+        submittedAt: item.submitted_at,
+      }));
+
+    res.json({
+      stats: {
+        companyCount: companies.length,
+        employeeCount: companyData.reduce((sum, company) => sum + company.employeeCount, 0),
+        internCount: companyData.reduce((sum, company) => sum + company.internCount, 0),
+      },
+      testimonials,
+    });
+  } catch (error) {
+    console.error('Public platform feedback lookup failed:', error);
+    res.status(500).json({ error: 'Failed to load public platform data' });
+  }
+});
+
 async function resolveCompanies(req: Request, companyIds: string[]): Promise<Array<{ id: string; domain: string; schema_name: string }>> {
   if (!isPlatformAdmin(req) && companyIds.some((companyId) => companyId !== req.user?.companyId)) {
     throw Object.assign(new Error('Company administrators can only create feedback for their own company'), { statusCode: 403 });

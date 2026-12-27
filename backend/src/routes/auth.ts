@@ -16,13 +16,13 @@ import {
 const router = Router();
 
 const loginSchema = Joi.object({
-  loginId: Joi.string().required(),
+  loginId: Joi.string().trim().required(),
   password: Joi.string().required(),
   captchaToken: Joi.string().allow('').optional(),
 });
 
 const adminLoginSchema = Joi.object({
-  loginId: Joi.string().required(),
+  loginId: Joi.string().trim().required(),
   password: Joi.string().required(),
   captchaToken: Joi.string().allow('').optional(),
 });
@@ -30,6 +30,10 @@ const adminLoginSchema = Joi.object({
 async function checkCaptcha(companyId: string, token: string | undefined, clientIp: string, res: Response): Promise<boolean> {
   const settings = await getCompanySecuritySettings(companyId);
   if (!settings?.captcha_enabled) return true;
+  if (!token) {
+    res.status(428).json({ error: 'Complete the CAPTCHA challenge to continue.', code: 'CAPTCHA_REQUIRED' });
+    return false;
+  }
   if (!await verifyCaptchaToken(token || '', clientIp)) {
     res.status(400).json({ error: 'Solve the CAPTCHA challenge and try again. A new challenge may be required.' });
     return false;
@@ -37,23 +41,51 @@ async function checkCaptcha(companyId: string, token: string | undefined, client
   return true;
 }
 
+interface LoginMatch {
+  company: Company;
+  user: Record<string, unknown>;
+}
+
+async function findLoginMatches(loginId: string): Promise<LoginMatch[]> {
+  const companies = await query<Company>('SELECT * FROM companies ORDER BY name');
+  const matches: LoginMatch[] = [];
+  const normalizedLoginId = loginId.trim();
+
+  for (const company of companies) {
+    const schema = company.schema_name;
+    await ensureTenantUserPermissions(schema);
+    const users = await query<Record<string, unknown>>(
+      `SELECT * FROM ${tenantTable(schema, 'users')}
+       WHERE (LOWER(email) = LOWER($1) OR LOWER(employee_id) = LOWER($1) OR LOWER(intern_id) = LOWER($1))
+         AND is_active = true
+         AND UPPER(role) <> 'PLATFORM_ADMIN'`,
+      [normalizedLoginId]
+    );
+    for (const user of users) matches.push({ company, user });
+  }
+
+  return matches;
+}
+
 router.get('/security-config', async (req: Request, res: Response) => {
   try {
     await ensureSecuritySettingsTables();
     const scope = req.query.scope === 'platform' ? 'platform' : 'company';
+    const companyDomain = typeof req.query.companyDomain === 'string' ? req.query.companyDomain : '';
     const row = scope === 'platform'
       ? await queryOne<{ captcha_enabled: boolean }>(
         `SELECT setting.captcha_enabled FROM public.companies company
          JOIN public.company_security_settings setting ON setting.company_id = company.id
          WHERE company.domain = 'platform'`
       )
-      : await queryOne<{ captcha_enabled: boolean }>(
-        `SELECT EXISTS (
-           SELECT 1 FROM public.companies company
+      : companyDomain
+        ? await queryOne<{ captcha_enabled: boolean }>(
+          `SELECT setting.captcha_enabled FROM public.companies company
            JOIN public.company_security_settings setting ON setting.company_id = company.id
-           WHERE company.status = 'ACTIVE' AND company.domain != 'platform' AND setting.captcha_enabled = TRUE
-         ) AS captcha_enabled`
-      );
+           WHERE company.domain = $1 AND company.status = 'ACTIVE' AND company.domain <> 'platform'`,
+          [companyDomain]
+        )
+        : null;
     res.json({
       captchaEnabled: row?.captcha_enabled === true,
     });
@@ -63,18 +95,75 @@ router.get('/security-config', async (req: Request, res: Response) => {
   }
 });
 
+router.post('/login-security', async (req: Request, res: Response) => {
+  try {
+    const { error, value } = Joi.object({ loginId: Joi.string().required() }).validate(req.body);
+    if (error) {
+      res.status(400).json({ error: error.details[0].message });
+      return;
+    }
+
+    await ensureSecuritySettingsTables();
+    const matches = await findLoginMatches(value.loginId);
+    const settings = matches.length === 1 && matches[0].company.status === 'ACTIVE'
+      ? await getCompanySecuritySettings(matches[0].company.id)
+      : null;
+    res.json({ captchaEnabled: settings?.captcha_enabled === true });
+  } catch (error) {
+    console.error('Failed to resolve login security configuration:', error);
+    res.status(500).json({ error: 'Failed to resolve login security configuration' });
+  }
+});
+
 router.get('/captcha-challenge', async (req: Request, res: Response) => {
   try {
     await ensureSecuritySettingsTables();
-    const enabled = await queryOne<{ captcha_enabled: boolean }>(
-      `SELECT EXISTS (
-         SELECT 1 FROM public.company_security_settings WHERE captcha_enabled = TRUE
-       ) AS captcha_enabled`
-    );
+    const scope = req.query.scope === 'platform' ? 'platform' : 'company';
+    const companyDomain = scope === 'platform'
+      ? 'platform'
+      : typeof req.query.companyDomain === 'string' ? req.query.companyDomain : '';
+    const enabled = companyDomain && (scope === 'platform' || companyDomain !== 'platform')
+      ? await queryOne<{ captcha_enabled: boolean }>(
+        `SELECT setting.captcha_enabled FROM public.companies company
+         JOIN public.company_security_settings setting ON setting.company_id = company.id
+         WHERE company.domain = $1 AND company.status = 'ACTIVE'`,
+        [companyDomain]
+      )
+      : null;
     if (!enabled?.captcha_enabled) {
       res.status(404).json({ error: 'CAPTCHA is not enabled.' });
       return;
     }
+    const challenge = await createCaptchaChallenge(req.ip || 'unknown');
+    res.set('Cache-Control', 'no-store');
+    res.json(challenge);
+  } catch (error) {
+    console.error('Failed to generate CAPTCHA challenge:', error);
+    res.status(500).json({ error: 'Failed to generate CAPTCHA challenge' });
+  }
+});
+
+router.post('/captcha-challenge', async (req: Request, res: Response) => {
+  try {
+    const { error, value } = Joi.object({ loginId: Joi.string().required() }).validate(req.body);
+    if (error) {
+      res.status(400).json({ error: error.details[0].message });
+      return;
+    }
+
+    await ensureSecuritySettingsTables();
+    const matches = await findLoginMatches(value.loginId);
+    if (matches.length !== 1 || matches[0].company.status !== 'ACTIVE') {
+      res.status(404).json({ error: 'CAPTCHA is not enabled.' });
+      return;
+    }
+
+    const settings = await getCompanySecuritySettings(matches[0].company.id);
+    if (!settings?.captcha_enabled) {
+      res.status(404).json({ error: 'CAPTCHA is not enabled.' });
+      return;
+    }
+
     const challenge = await createCaptchaChallenge(req.ip || 'unknown');
     res.set('Cache-Control', 'no-store');
     res.json(challenge);
@@ -113,7 +202,8 @@ router.get('/companies', async (_req: Request, res: Response) => {
     const companies = await getOrSetRedisJson(
       'auth:active-companies',
       () => query<Pick<Company, 'id' | 'name' | 'domain' | 'company_code' | 'logo_url' | 'status'>>(
-        `SELECT id, name, domain, company_code, logo_url, status FROM companies WHERE status = 'ACTIVE' ORDER BY name`
+        `SELECT id, name, domain, company_code, logo_url, status
+         FROM companies WHERE status = 'ACTIVE' AND domain <> 'platform' ORDER BY name`
       ),
       60
     );
@@ -153,7 +243,9 @@ router.post('/admin-login', async (req: Request, res: Response) => {
     await ensureTenantUserPermissions(schema);
 
     const user = await queryOne<Record<string, unknown>>(
-      `SELECT * FROM ${tenantTable(schema, 'users')} WHERE (email = $1 OR employee_id = $1) AND role = 'PLATFORM_ADMIN' AND is_active = true`,
+      `SELECT * FROM ${tenantTable(schema, 'users')}
+       WHERE (LOWER(email) = LOWER($1) OR LOWER(employee_id) = LOWER($1))
+         AND role = 'PLATFORM_ADMIN' AND is_active = true`,
       [loginId]
     );
 
@@ -230,35 +322,17 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     const { loginId, password } = value;
-    const companies = await query<Company>(
-      'SELECT * FROM companies ORDER BY name'
-    );
-
-    const matches: Array<{ company: Company; user: Record<string, unknown> }> = [];
-
-    for (const company of companies) {
-      const schema = company.schema_name;
-      await ensureTenantUserPermissions(schema);
-
-      const user = await queryOne<Record<string, unknown>>(
-        `SELECT * FROM ${tenantTable(schema, 'users')}
-         WHERE (email = $1 OR employee_id = $1 OR intern_id = $1) AND is_active = true`,
-        [loginId]
-      );
-
-      if (user) {
-        matches.push({ company, user });
-      }
-    }
-
+    const matches = await findLoginMatches(loginId);
     if (!matches.length) {
       res.status(401).json({ error: 'Invalid credentials' });
       return;
     }
-
-    const activeMatch = matches.find(({ company }) => company.status === 'ACTIVE');
-    const selectedMatch = activeMatch || matches[0];
-    const { company, user } = selectedMatch;
+    if (matches.length > 1) {
+      res.status(409).json({ error: 'This login ID matches multiple accounts. Use a unique email or ID, or contact your administrator.' });
+      return;
+    }
+    const { company, user } = matches[0];
+    const schema = company.schema_name;
 
     if (company.status === 'PENDING') {
       res.status(403).json({ error: 'Your company registration is still under review by the Super Admin.' });
@@ -288,7 +362,6 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     const normalizedRole = String(user.role).toUpperCase() as JwtPayload['role'];
-    const schema = company.schema_name;
 
     const loginSessionId = await trackLogin(req, {
       id: user.id as string,

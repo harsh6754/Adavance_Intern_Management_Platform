@@ -37,15 +37,17 @@ A company can start registration by submitting its organization information.
 - Company name.
 - Company domain or portal name.
 - Company code.
-- Company type.
-- Business and organization details.
+- Company type and industry.
+- Employee-count range and year established.
+- Business description (at least 30 characters).
+- Legal company name and registration number.
 - Company email address.
-- HR or authorized contact name.
-- HR email address.
-- HR phone number.
-- Company address and location information.
+- Primary contact phone number.
+- Registered address and location information.
 - Password and administrator credentials.
 - Required business documents.
+
+The registration review panel shows the submitted business profile, contact details, and registered address to Platform Administration.
 
 ### Registration documents
 

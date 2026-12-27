@@ -7,6 +7,13 @@ export interface ApiOptions {
   token?: string | null;
 }
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly code?: string) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const headers: Record<string, string> = {
@@ -31,7 +38,8 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   }
 
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || 'Request failed');
+    const errorData = data as { error?: string; code?: string };
+    throw new ApiError(errorData.error || 'Request failed', errorData.code);
   }
   return data as T;
 }

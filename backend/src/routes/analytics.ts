@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { ensureTenantLeaveTables, query, tenantTable } from '../db';
+import { ensureTenantLeaveTables, ensureTenantTaskAssignmentDashboardColumns, query, tenantTable } from '../db';
 import { authenticate, resolveTenant } from '../middleware/auth';
 import { requireMinRoleOrPermission, requireSameTenant } from '../middleware/rbac';
 
@@ -17,6 +17,7 @@ router.get('/:domain/analytics/dashboard', async (req: Request, res: Response) =
   try {
     const schema = req.tenantSchema!;
     await ensureTenantLeaveTables(schema);
+    await ensureTenantTaskAssignmentDashboardColumns(schema);
 
     const [internStats, employeeStats, taskStats, attendanceStats, deptStats, organizationStats, leaveStats, certificateStats, upcomingSessionStats, activity, taskList, leaveQueue, upcomingSessionList] = await Promise.all([
       query<{ total: string; active: string }>(

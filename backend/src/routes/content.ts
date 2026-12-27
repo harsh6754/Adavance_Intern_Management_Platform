@@ -45,6 +45,19 @@ const defaultFeatureIntro = {
   subtitle: 'From onboarding to performance reviews, this experience keeps every stakeholder aligned.',
 };
 
+const defaultConnectedWorkspace = {
+  title: 'A complete platform designed for modern teams.',
+  subtitle: 'From task execution to performance reviews, the experience is built to feel polished, intuitive, and ready for enterprise use.',
+  employeeTitle: 'Employee Dashboard',
+  employeeDescription: 'Assign work and review progress',
+  internTitle: 'Intern Dashboard',
+  internDescription: 'View tasks and access resources',
+  analyticsTitle: 'Analytics',
+  analyticsDescription: 'Track performance and productivity',
+  sessionsTitle: 'Online Sessions',
+  sessionsDescription: 'Host remote learning and check-ins',
+};
+
 router.get('/public', async (_req: Request, res: Response) => {
   try {
     const heroRow = await queryOne<LandingPageContentRow>(
@@ -52,6 +65,9 @@ router.get('/public', async (_req: Request, res: Response) => {
     );
     const featureIntroRow = await queryOne<LandingPageContentRow>(
       `SELECT section_key, content_value FROM landing_page_content WHERE section_key = 'features_intro' AND status = 'PUBLISHED' ORDER BY updated_at DESC LIMIT 1`
+    );
+    const connectedWorkspaceRow = await queryOne<LandingPageContentRow>(
+      `SELECT section_key, content_value FROM landing_page_content WHERE section_key = 'connected_workspace' AND status = 'PUBLISHED' ORDER BY updated_at DESC LIMIT 1`
     );
     const benefitsRow = await queryOne<LandingPageContentRow>(
       `SELECT section_key, content_value FROM landing_page_content WHERE section_key = 'benefits' AND status = 'PUBLISHED' ORDER BY updated_at DESC LIMIT 1`
@@ -66,6 +82,7 @@ router.get('/public', async (_req: Request, res: Response) => {
     res.json({
       hero: heroRow?.content_value ?? defaultHero,
       featureIntro: featureIntroRow?.content_value ?? defaultFeatureIntro,
+      connectedWorkspace: connectedWorkspaceRow?.content_value ?? defaultConnectedWorkspace,
       benefits: benefitsRow?.content_value ?? [
         'Reduce manual intern management overhead',
         'Centralize task, attendance, and performance data',

@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useApi, useAuth } from '@/lib/auth-context';
-import { Award, FilePlus2, Send, Sparkles, Download } from 'lucide-react';
+import { Award, Download, Eye, FilePlus2, Send, Sparkles, X } from 'lucide-react';
 import { formatDate } from '@/lib/date-format';
 
 interface Certificate {
@@ -72,6 +72,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
   const [isIssuing, setIsIssuing] = useState(false);
   const [formMessage, setFormMessage] = useState('');
   const [templateError, setTemplateError] = useState('');
+  const [previewTemplate, setPreviewTemplate] = useState<Template | null>(null);
   const normalizedRole = (user?.role || '').toUpperCase();
   const isIntern = normalizedRole === 'INTERN';
   const isPlatformAdmin = normalizedRole === 'PLATFORM_ADMIN';
@@ -90,6 +91,14 @@ export default function CertificatesPage({ params }: { params: { domain: string 
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+
+  const renderTemplatePreviewText = (value: string) =>
+    value
+      .replace(/{{name}}|{{full_name}}/gi, 'Jordan Lee')
+      .replace(/{{first_name}}/gi, 'Jordan')
+      .replace(/{{last_name}}/gi, 'Lee')
+      .replace(/{{intern_id}}/gi, 'INT-2048')
+      .replace(/{{company_name}}/gi, company?.name || params.domain);
 
   const getCertificateSvg = (cert: Certificate) => {
     const issuer = escapeSvg(company?.name || params.domain);
@@ -334,6 +343,7 @@ export default function CertificatesPage({ params }: { params: { domain: string 
                     {isPlatformAdmin && template.company_name && <p className="mt-1 text-xs text-slate-500">{template.company_name} · {template.company_domain}</p>}
                   </div>
                   <div className="flex shrink-0 gap-2">
+                    <button type="button" onClick={() => setPreviewTemplate(template)} className="btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-sm"><Eye className="h-4 w-4" />Preview</button>
                     <button type="button" onClick={() => startEditingTemplate(template)} className="btn-secondary px-3 py-2 text-sm">Edit</button>
                     <button type="button" onClick={() => void deleteTemplate(template)} className="rounded-xl border border-rose-200 bg-white px-3 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-50">Delete</button>
                   </div>
@@ -425,6 +435,35 @@ export default function CertificatesPage({ params }: { params: { domain: string 
         ))}
         {certs.length === 0 && <div className="card col-span-2 py-12 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-700"><Award className="h-7 w-7" /></div><h3 className="mt-4 font-semibold text-slate-900">{isIntern ? 'Your next milestone is ahead' : 'No certificates issued yet'}</h3><p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">{isIntern ? 'Certificates awarded during your internship will be saved here. Keep making progress on your tasks and learning goals.' : 'Issued certificates will appear here once recognition has been shared.'}</p></div>}
       </div>
+
+      {previewTemplate && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="certificate-template-preview-title">
+          <section className="my-auto w-full max-w-4xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <header className="flex items-center justify-between border-b border-slate-200 px-5 py-4 sm:px-7">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-violet-700">Template preview</p>
+                <h2 id="certificate-template-preview-title" className="mt-1 text-lg font-semibold text-slate-950">{previewTemplate.name}</h2>
+              </div>
+              <button type="button" onClick={() => setPreviewTemplate(null)} className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close certificate preview"><X className="h-5 w-5" /></button>
+            </header>
+            <div className="bg-slate-100 p-4 sm:p-8">
+              <div className="mx-auto flex min-h-[420px] max-w-3xl flex-col items-center justify-center border-[10px] border-double border-amber-300 bg-white px-6 py-10 text-center shadow-lg sm:min-h-[500px] sm:px-14">
+                <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">{company?.name || params.domain}</p>
+                <div className="my-7 h-px w-24 bg-amber-400" />
+                <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-amber-700">Certificate of achievement</p>
+                <h3 className="mt-4 text-3xl font-serif font-bold text-slate-900 sm:text-4xl">{renderTemplatePreviewText(previewTemplate.title)}</h3>
+                <p className="mt-8 text-sm text-slate-500">Presented to</p>
+                <p className="mt-2 text-2xl font-semibold text-slate-900 sm:text-3xl">Jordan Lee</p>
+                <p className="mt-6 max-w-2xl whitespace-pre-line text-base leading-7 text-slate-600">{renderTemplatePreviewText(previewTemplate.body)}</p>
+                <div className="mt-10 w-full border-t border-slate-200 pt-5">
+                  <p className="text-sm font-medium text-slate-700">{renderTemplatePreviewText(previewTemplate.footer || ' ' )}</p>
+                  <p className="mt-2 text-xs text-slate-400">Sample preview · INT-2048</p>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
     </DashboardLayout>
   );
 }

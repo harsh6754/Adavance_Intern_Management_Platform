@@ -1,5 +1,8 @@
 import { randomUUID } from 'crypto';
 import { Request } from 'express';
+import path from 'path';
+import maxmind from 'maxmind';
+import type { CityResponse, Reader } from 'maxmind';
 import { pool, query, withTransaction } from '../db';
 import { JwtPayload } from '../types';
 import { emitLoginAnalyticsUpdate } from '../socket';
@@ -17,6 +20,9 @@ const UNKNOWN_GEO: GeoInfo = {
   country: 'Unknown', state: 'Unknown', district: 'Unknown', city: 'Unknown', latitude: null, longitude: null,
 };
 let analyticsTablesReady: Promise<void> | null = null;
+let geoDatabasePath: string | null = null;
+let geoDatabaseReader: Promise<Reader<CityResponse> | null> | null = null;
+let geoConfigurationWarningLogged = false;
 
 function quoteIdentifier(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
@@ -55,9 +61,9 @@ function firstString(record: Record<string, unknown>, keys: string[]): string | 
   return null;
 }
 
-async function lookupGeo(ipAddress: string | null): Promise<GeoInfo> {
+async function lookupGeoFromApi(ipAddress: string): Promise<GeoInfo> {
   const endpointTemplate = process.env.GEOIP_API_URL;
-  if (!endpointTemplate || !isPublicIp(ipAddress)) return { ...UNKNOWN_GEO };
+  if (!endpointTemplate) return { ...UNKNOWN_GEO };
   const endpoint = endpointTemplate.replace('{ip}', encodeURIComponent(ipAddress!));
   if (!endpoint.startsWith('https://')) {
     console.warn('GEOIP_API_URL must use HTTPS; location lookup skipped');
@@ -80,9 +86,58 @@ async function lookupGeo(ipAddress: string | null): Promise<GeoInfo> {
       latitude: Number.isFinite(latitude) ? latitude : null,
       longitude: Number.isFinite(longitude) ? longitude : null,
     };
-  } catch {
+  } catch (error) {
+    console.warn('GeoIP API lookup failed:', error instanceof Error ? error.message : 'Unknown error');
     return { ...UNKNOWN_GEO };
   }
+}
+
+async function getGeoDatabaseReader(databasePath: string): Promise<Reader<CityResponse> | null> {
+  const resolvedPath = path.resolve(databasePath);
+  if (geoDatabaseReader && geoDatabasePath === resolvedPath) return geoDatabaseReader;
+
+  geoDatabasePath = resolvedPath;
+  geoDatabaseReader = maxmind.open<CityResponse>(resolvedPath, {
+    watchForUpdates: true,
+    watchForUpdatesErrorHook: (error) => {
+      console.error('MaxMind GeoIP database update could not be loaded:', error.message);
+    },
+  }).catch((error: unknown) => {
+    console.error(
+      `MaxMind GeoIP database could not be opened at ${resolvedPath}:`,
+      error instanceof Error ? error.message : 'Unknown error'
+    );
+    return null;
+  });
+  return geoDatabaseReader;
+}
+
+async function lookupGeo(ipAddress: string | null): Promise<GeoInfo> {
+  if (!isPublicIp(ipAddress)) return { ...UNKNOWN_GEO };
+
+  const databasePath = process.env.GEOIP_DB_PATH?.trim();
+  if (databasePath) {
+    const reader = await getGeoDatabaseReader(databasePath);
+    const location = reader?.get(ipAddress!);
+    if (!location) return { ...UNKNOWN_GEO };
+
+    const subdivisions = location.subdivisions || [];
+    return {
+      country: location.country?.names.en || location.registered_country?.names.en || 'Unknown',
+      state: subdivisions[0]?.names.en || 'Unknown',
+      district: subdivisions[1]?.names.en || 'Unknown',
+      city: location.city?.names.en || 'Unknown',
+      latitude: location.location?.latitude ?? null,
+      longitude: location.location?.longitude ?? null,
+    };
+  }
+
+  if (process.env.GEOIP_API_URL) return lookupGeoFromApi(ipAddress!);
+  if (!geoConfigurationWarningLogged) {
+    console.warn('GeoIP is not configured; set GEOIP_DB_PATH to a MaxMind GeoLite2 City database.');
+    geoConfigurationWarningLogged = true;
+  }
+  return { ...UNKNOWN_GEO };
 }
 
 function userAgentDetails(userAgent: string) {

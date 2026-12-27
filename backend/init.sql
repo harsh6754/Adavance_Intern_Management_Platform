@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS companies (
     hr_name VARCHAR(255),
     hr_email VARCHAR(255),
     hr_phone VARCHAR(50),
+    registration_details JSONB NOT NULL DEFAULT '{}'::jsonb,
     branding JSONB DEFAULT '{}',
     policies JSONB DEFAULT '{}',
     created_at TIMESTAMPTZ DEFAULT NOW(),

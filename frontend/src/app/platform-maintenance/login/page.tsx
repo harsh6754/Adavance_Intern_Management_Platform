@@ -72,7 +72,7 @@ export default function MaintenanceAdminLoginPage() {
               <span className="relative mt-1.5 block"><input autoComplete="current-password" required type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} className="input-field pr-11" placeholder="Enter your password" /><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((visible) => !visible)} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-slate-500 hover:bg-slate-100">{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></span>
             </label>
             {securityConfig?.captchaEnabled && (
-              <CaptchaWidget resetKey={captchaResetKey} onToken={setCaptchaToken} />
+              <CaptchaWidget resetKey={captchaResetKey} onToken={setCaptchaToken} scope="platform" />
             )}
             <button type="submit" disabled={isSubmitting || securityLoading} className="btn-primary w-full gap-2"><LockKeyhole className="h-4 w-4" />{isSubmitting ? 'Signing in…' : 'Continue'}<ArrowRight className="h-4 w-4" /></button>
           </form>

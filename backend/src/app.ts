@@ -20,6 +20,7 @@ import platformRoutes from './routes/platform';
 import maintenanceRoutes from './routes/maintenance';
 import feedbackRoutes from './routes/feedback';
 import loginAnalyticsRoutes from './routes/loginAnalytics';
+import supportRoutes from './routes/support';
 import { isRedisReady } from './redis';
 
 const app = express();
@@ -67,6 +68,7 @@ app.use('/api/platform', platformRoutes);
 app.use('/api/maintenance', maintenanceRoutes);
 app.use('/api/feedback', feedbackRoutes);
 app.use('/api/analytics', loginAnalyticsRoutes);
+app.use('/api/support', supportRoutes);
 app.use('/api', departmentRoutes);
 app.use('/api', teamRoutes);
 app.use('/api', userRoutes);

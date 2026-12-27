@@ -148,7 +148,7 @@ export default function AdminLoginPage() {
             </div>
 
             {securityConfig?.captchaEnabled && (
-              <CaptchaWidget resetKey={captchaResetKey} onToken={setCaptchaToken} />
+              <CaptchaWidget resetKey={captchaResetKey} onToken={setCaptchaToken} scope="platform" />
             )}
 
             <div className="form-group">

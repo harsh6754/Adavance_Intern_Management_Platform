@@ -27,6 +27,22 @@ const REQUIRED_DOCS = [
   { key: 'authorizedSignatoryId',            label: 'Authorized Signatory ID'          },
 ];
 
+const INDUSTRIES = [
+  'Information Technology',
+  'Finance and Banking',
+  'Healthcare',
+  'Education',
+  'Manufacturing',
+  'Retail and E-commerce',
+  'Professional Services',
+  'Logistics and Transportation',
+  'Construction and Real Estate',
+  'Government and Public Sector',
+  'Other',
+];
+
+const EMPLOYEE_RANGES = ['1-10', '11-50', '51-200', '201-500', '501-1000', '1000+'];
+
 /* ================================================================
    TYPES & INITIAL STATE
 ================================================================ */
@@ -36,6 +52,7 @@ const INIT = {
   adminFirstName: '', adminLastName: '',
   hrName: '', hrEmail: '', hrPhone: '',
   legalName: '', registrationNumber: '', gstNumber: '',
+  industry: '', employeeCountRange: '', yearFounded: '', businessDescription: '',
   phone: '', address: '', city: '', state: '',
   country: 'India', postalCode: '', website: '',
   documents: {
@@ -71,6 +88,7 @@ function validateStep(step: number, form: FormState): FieldErrors {
     req('name', form.name, 'Company name');
     if (!form.domain.trim())                           errs.domain = 'Portal domain is required.';
     else if (!/^[a-z0-9-]+$/.test(form.domain))       errs.domain = 'Only lowercase letters, numbers and hyphens.';
+    req('companyType', form.companyType, 'Company type');
     emailFmt('email', form.email, 'company email');
     if (!form.password)                                errs.password = 'Password is required.';
     else if (form.password.length < 8)                 errs.password = 'Password must be at least 8 characters.';
@@ -81,6 +99,18 @@ function validateStep(step: number, form: FormState): FieldErrors {
   if (step === 1) {
     req('legalName', form.legalName, 'Legal company name');
     req('registrationNumber', form.registrationNumber, 'Registration number');
+    req('industry', form.industry, 'Industry');
+    req('employeeCountRange', form.employeeCountRange, 'Company size');
+    if (!form.yearFounded.trim()) errs.yearFounded = 'Year established is required.';
+    else if (!/^\d{4}$/.test(form.yearFounded) || Number(form.yearFounded) < 1800 || Number(form.yearFounded) > new Date().getFullYear()) {
+      errs.yearFounded = `Enter a year from 1800 to ${new Date().getFullYear()}.`;
+    }
+    req('businessDescription', form.businessDescription, 'Business description');
+    if (form.businessDescription.trim() && form.businessDescription.trim().length < 30) {
+      errs.businessDescription = 'Enter at least 30 characters describing your business.';
+    }
+    req('phone', form.phone, 'Primary phone');
+    if (form.phone.trim() && !/^[+()\d\s.-]{7,25}$/.test(form.phone.trim())) errs.phone = 'Enter a valid contact phone number.';
     req('address', form.address, 'Registered address');
     req('city', form.city, 'City');
     req('state', form.state, 'State');
@@ -246,6 +276,8 @@ export default function RegisterPage() {
           ...form,
           companyDetails: {
             legalName: form.legalName, registrationNumber: form.registrationNumber,
+            industry: form.industry, employeeCountRange: form.employeeCountRange,
+            yearFounded: Number(form.yearFounded), businessDescription: form.businessDescription,
             gstNumber: form.gstNumber, phone: form.phone, address: form.address,
             city: form.city, state: form.state, country: form.country,
             postalCode: form.postalCode, website: form.website,
@@ -447,7 +479,7 @@ function Step0({ form, set, errs, showPw, setShowPw, strength, companyTypes }: {
           onChange={e => set('domain', slug(e.target.value))} />
       </FieldWrap>
 
-      <FieldWrap label="Company Type">
+      <FieldWrap label="Company Type" required error={errs.companyType}>
         <select className="reg-input" value={form.companyType}
           onChange={e => set('companyType', e.target.value)}>
           {companyTypes.map(t => (
@@ -539,12 +571,40 @@ function Step1({ form, set, errs, countries, states, cities, postalCodes,
           onChange={e => set('registrationNumber', e.target.value)} />
       </FieldWrap>
 
+      <FieldWrap label="Industry" required error={errs.industry}>
+        <select className="reg-input" value={form.industry} onChange={e => set('industry', e.target.value)}>
+          <option value="">Select industry</option>
+          {INDUSTRIES.map(industry => <option key={industry} value={industry}>{industry}</option>)}
+        </select>
+      </FieldWrap>
+
+      <FieldWrap label="Company Size" required error={errs.employeeCountRange}
+        hint="Choose the current number of employees.">
+        <select className="reg-input" value={form.employeeCountRange} onChange={e => set('employeeCountRange', e.target.value)}>
+          <option value="">Select employee range</option>
+          {EMPLOYEE_RANGES.map(range => <option key={range} value={range}>{range} employees</option>)}
+        </select>
+      </FieldWrap>
+
+      <FieldWrap label="Year Established" required error={errs.yearFounded}>
+        <input className="reg-input" type="number" min="1800" max={new Date().getFullYear()}
+          value={form.yearFounded} placeholder="e.g. 2018"
+          onChange={e => set('yearFounded', e.target.value)} />
+      </FieldWrap>
+
+      <FieldWrap label="Business Description" required error={errs.businessDescription} span2
+        hint="Briefly describe your products or services (30-1,500 characters).">
+        <textarea className="reg-input reg-textarea" rows={4} maxLength={1500}
+          value={form.businessDescription} placeholder="Describe what your company does and the services it provides."
+          onChange={e => set('businessDescription', e.target.value)} />
+      </FieldWrap>
+
       <FieldWrap label="GST Number">
         <input className="reg-input" value={form.gstNumber} placeholder="27ABCDE1234F1Z5"
           onChange={e => set('gstNumber', e.target.value)} />
       </FieldWrap>
 
-      <FieldWrap label="Primary Phone">
+      <FieldWrap label="Primary Phone" required error={errs.phone}>
         <input className="reg-input" value={form.phone} placeholder="+91 99999 99999"
           onChange={e => set('phone', e.target.value)} />
       </FieldWrap>
@@ -734,10 +794,15 @@ function Step5({ form }: { form: FormState }) {
     ['Company',         form.name || '—'],
     ['Domain',          form.domain ? `nexora.io/${form.domain}` : '—'],
     ['Type',            form.companyType],
+    ['Industry',        form.industry || '—'],
+    ['Company Size',    form.employeeCountRange ? `${form.employeeCountRange} employees` : '—'],
+    ['Year Established',form.yearFounded || '—'],
     ['Email',           form.email || '—'],
     ['Admin',           `${form.adminFirstName} ${form.adminLastName}`.trim() || '—'],
     ['Legal Name',      form.legalName || '—'],
     ['Reg. Number',     form.registrationNumber || '—'],
+    ['Business Profile',form.businessDescription || '—'],
+    ['Primary Phone',   form.phone || '—'],
     ['Address',         [form.address, form.city, form.state, form.country].filter(Boolean).join(', ') || '—'],
     ['Signatory',       form.signatureName || '—'],
     ['Docs uploaded',   REQUIRED_DOCS.filter(d => form.documents[d.key as DocKey]).length + ' / ' + REQUIRED_DOCS.length],

@@ -9,6 +9,26 @@ const router = Router();
 const admin = Router();
 const ONLINE_WINDOW = "NOW() - INTERVAL '2 minutes'";
 
+interface RecentLoginRecord {
+  id: string;
+  user_id: string;
+  user_name: string;
+  user_email: string | null;
+  company_id: string;
+  company_name: string;
+  schema_name: string;
+  user_role: string;
+  application_module: string;
+  login_datetime: string;
+  country: string;
+  state: string;
+  district: string;
+  city: string;
+  device_type: string;
+  browser: string;
+  operating_system: string;
+}
+
 const filterSchema = Joi.object({
   from: Joi.date().iso(),
   to: Joi.date().iso(),
@@ -237,12 +257,13 @@ admin.get('/overview', async (req: Request, res: Response) => sendQuery(res, 'lo
     ),
   ]);
 
-  const [roles, modules, recent, topCities] = await Promise.all([
+  const [roles, modules, recentRows, topCities] = await Promise.all([
     query(`SELECT user_role AS role, COUNT(DISTINCT user_id)::int AS unique_users, COUNT(*)::int AS sessions
            FROM public.login_activity ${where.sql} GROUP BY user_role ORDER BY sessions DESC`, where.params),
     query(`SELECT application_module AS module, COUNT(DISTINCT user_id)::int AS unique_users, COUNT(*)::int AS sessions
            FROM public.login_activity ${where.sql} GROUP BY application_module ORDER BY sessions DESC`, where.params),
-    query(`SELECT activity.id, activity.user_id, activity.user_name, activity.user_email, activity.company_id, company.name AS company_name,
+    query<RecentLoginRecord>(`SELECT activity.id, activity.user_id, activity.user_name, activity.user_email, activity.company_id,
+                  company.name AS company_name, company.schema_name,
                   activity.user_role, activity.application_module, activity.login_datetime,
                   activity.country, activity.state, activity.district, activity.city,
                   activity.device_type, activity.browser, activity.operating_system
@@ -252,6 +273,44 @@ admin.get('/overview', async (req: Request, res: Response) => sendQuery(res, 'lo
               FROM public.login_activity ${where.sql} AND city <> 'Unknown'
               GROUP BY city, state ORDER BY sessions DESC LIMIT 10`, where.params),
   ]);
+  const unresolvedUsers = new Map<string, { schemaName: string; companyId: string; userIds: Set<string> }>();
+  for (const login of recentRows) {
+    const hasName = login.user_name.trim() && login.user_name.toLowerCase() !== 'unknown user';
+    const hasEmail = login.user_email?.trim();
+    if (hasName && hasEmail) continue;
+    const group = unresolvedUsers.get(login.company_id) || {
+      schemaName: login.schema_name,
+      companyId: login.company_id,
+      userIds: new Set<string>(),
+    };
+    group.userIds.add(login.user_id);
+    unresolvedUsers.set(login.company_id, group);
+  }
+
+  const userDirectoryEntries = await Promise.all([...unresolvedUsers.values()].map(async (group) => {
+    const users = await query<{ id: string; first_name: string; last_name: string; email: string | null }>(
+      `SELECT id, first_name, last_name, email
+       FROM ${schemaUsersTable(group.schemaName)}
+       WHERE id = ANY($1::uuid[])`,
+      [[...group.userIds]]
+    );
+    return users.map((user) => ({ ...user, companyId: group.companyId }));
+  }));
+  const userDirectory = new Map(
+    userDirectoryEntries.flat().map((user) => [`${user.companyId}:${user.id}`, user])
+  );
+  const recent = recentRows.map((login) => {
+    const { schema_name: _schemaName, ...visibleLogin } = login;
+    const user = userDirectory.get(`${login.company_id}:${login.user_id}`);
+    const resolvedName = [user?.first_name, user?.last_name].filter((part) => part?.trim()).join(' ');
+    return {
+      ...visibleLogin,
+      user_name: login.user_name.trim() && login.user_name.toLowerCase() !== 'unknown user'
+        ? login.user_name
+        : resolvedName || login.user_email || 'Unknown user',
+      user_email: login.user_email || user?.email || null,
+    };
+  });
   res.json({
     filters: { from: filters.from, to: filters.to },
     totals: {

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { api, LoginResponse } from '@/lib/api';
+import { api, ApiError, LoginResponse } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { useLoginSecurity } from '@/lib/use-login-security';
 import { CaptchaWidget } from '@/components/CaptchaWidget';
@@ -22,7 +22,9 @@ import {
 export default function LoginPage() {
   const router = useRouter();
   const { login } = useAuth();
-  const { config: securityConfig, captchaToken, setCaptchaToken, captchaResetKey, resetCaptcha, loading: securityLoading } = useLoginSecurity('company');
+  const [securityLoginId, setSecurityLoginId] = useState('');
+  const [captchaRequired, setCaptchaRequired] = useState(false);
+  const { config: securityConfig, captchaToken, setCaptchaToken, captchaResetKey, resetCaptcha } = useLoginSecurity('company', securityLoginId);
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -43,6 +45,11 @@ export default function LoginPage() {
         ? `/${data.company.domain}/change-password`
         : `/${data.company.domain}/dashboard`);
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'CAPTCHA_REQUIRED') {
+        setCaptchaRequired(true);
+        resetCaptcha();
+        return;
+      }
       resetCaptcha();
       setError(err instanceof Error ? err.message : 'Login failed. Please check your credentials.');
     } finally {
@@ -131,16 +138,18 @@ export default function LoginPage() {
                 id="loginId"
                 type="text"
                 value={loginId}
-                onChange={(e) => setLoginId(e.target.value)}
                 placeholder="you@company.com"
                 autoComplete="username"
                 required
+                onBlur={() => setSecurityLoginId(loginId.trim())}
+                onChange={(event) => {
+                  setLoginId(event.target.value);
+                  setSecurityLoginId('');
+                  setCaptchaRequired(false);
+                  resetCaptcha();
+                }}
               />
             </div>
-
-            {securityConfig?.captchaEnabled && (
-              <CaptchaWidget resetKey={captchaResetKey} onToken={setCaptchaToken} />
-            )}
 
             <div className="form-group">
               <div className="form-group-footer">
@@ -169,7 +178,15 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <button type="submit" className="login-submit-btn" disabled={loading || securityLoading}>
+            {(securityConfig?.captchaEnabled || captchaRequired) && (
+              <CaptchaWidget
+                resetKey={captchaResetKey}
+                onToken={setCaptchaToken}
+                loginId={securityLoginId || loginId.trim()}
+              />
+            )}
+
+            <button type="submit" className="login-submit-btn" disabled={loading}>
               {loading ? (
                 <>
                   <span className="login-spinner" aria-hidden="true" />

@@ -131,7 +131,10 @@ export default function MaintenanceNotice() {
             <span className="text-right text-xs text-slate-300">This notice will close<br />when maintenance ends.</span>
           </div>
 
-          {user?.role === 'PLATFORM_ADMIN' && <Link href="/platform-maintenance" className="mt-5 inline-flex text-sm font-semibold text-blue-800 underline underline-offset-4">Open maintenance controls</Link>}
+          <div className="mt-5 flex items-center gap-2 border-t border-slate-100 pt-4 text-sm text-slate-600">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-slate-500" />
+            <p>Thank you for your patience. No action is required.</p>
+          </div>
         </div>
       </section>
     </div>

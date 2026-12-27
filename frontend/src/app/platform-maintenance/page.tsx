@@ -204,7 +204,7 @@ export default function PlatformMaintenancePortal() {
     try {
       if (editingId) await api.put(`/maintenance/${editingId}`, payload);
       else await api.post('/maintenance', payload);
-      showMessage(editingId ? 'Maintenance schedule updated.' : 'Maintenance schedule created.');
+      showMessage(editingId ? 'Maintenance schedule updated.' : 'Maintenance schedule created.', 'success');
       resetForm();
       await loadSchedules();
       setSection('overview');
@@ -219,7 +219,7 @@ export default function PlatformMaintenancePortal() {
     if (!(await confirmAction(`Cancel "${schedule.title}"? The notice will be removed from selected portals.`, { confirmText: 'Cancel maintenance' }))) return;
     try {
       await api.delete(`/maintenance/${schedule.id}`);
-      showMessage('Maintenance cancelled.');
+      showMessage('Maintenance cancelled.', 'success');
       await loadSchedules();
     } catch (cancelError) {
       showMessage(cancelError instanceof Error ? cancelError.message : 'Unable to cancel maintenance.');

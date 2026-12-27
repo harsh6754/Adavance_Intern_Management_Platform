@@ -373,6 +373,11 @@ async function ensureTenantLeaveTablesLocked(schema: string, client: PoolClient)
 
 export async function ensureCompanyVerificationTables(): Promise<void> {
   await pool.query(`
+    ALTER TABLE public.companies
+    ADD COLUMN IF NOT EXISTS registration_details JSONB NOT NULL DEFAULT '{}'::jsonb
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS company_documents (
       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
       company_id UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -471,4 +476,11 @@ export async function ensurePlatformCmsTables(): Promise<void> {
 
 export function tenantTable(schema: string, table: string): string {
   return `"${schema}"."${table}"`;
+}
+
+export async function ensureTenantTaskAssignmentDashboardColumns(schema: string): Promise<void> {
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'ASSIGNED'`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ`);
+  await query(`UPDATE ${tenantTable(schema, 'tasks_assignees')} SET updated_at = assigned_at WHERE updated_at IS NULL`);
+  await query(`ALTER TABLE IF EXISTS ${tenantTable(schema, 'tasks_assignees')} ALTER COLUMN updated_at SET DEFAULT NOW()`);
 }

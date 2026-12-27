@@ -370,6 +370,7 @@ router.get('/:domain/tasks', async (req: Request, res: Response) => {
 
     res.json(tasksWithCount);
   } catch (err) {
+    console.error(`Failed to fetch tasks for tenant ${req.tenantSchema}:`, err);
     res.status(500).json({ error: 'Failed to fetch tasks' });
   }
 });

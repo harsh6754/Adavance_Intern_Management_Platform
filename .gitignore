@@ -41,6 +41,7 @@ postgres-data/
 tmp/
 *.sqlite
 *.db
+*.mmdb
 
 # Certificates and secrets
 *.pem
